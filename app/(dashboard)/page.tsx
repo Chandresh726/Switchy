@@ -397,7 +397,7 @@ export default function DashboardPage() {
               </Link>
             </div>
 
-            <div className="max-h-[17rem] space-y-1.5 overflow-y-auto pr-1">
+            <div className="max-h-[22rem] space-y-1.5 overflow-y-auto pr-1">
               {recentJobsQuery.isError ? (
                 <ApiErrorState
                   error={recentJobsQuery.error}
