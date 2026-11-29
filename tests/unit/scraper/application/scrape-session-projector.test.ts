@@ -54,6 +54,36 @@ function createProjector() {
 }
 
 describe("ScrapeSessionProjector", () => {
+  it.each([
+    [19, "error", "completed"],
+    [18, "partial", "partial"],
+    [19, "cancelled", "partial"],
+  ] as const)("projects %i successes and a %s outcome accurately", async (successCount, problem, expected) => {
+    const { projector, sessionStore, setItems } = createProjector();
+    const items = Array.from({ length: successCount + 1 }, (_, index) => {
+      const outcome = index < successCount ? "success" : problem === "cancelled" ? "error" : problem;
+      return createScrapeQueueItem({
+        id: `item-${index}`, companyId: index + 1,
+        status: problem === "cancelled" && index === successCount ? "cancelled" : "completed",
+        resultJson: serializeFetchResult({
+          companyId: index + 1, companyName: `Company ${index}`, success: outcome === "success", outcome,
+          jobsFound: outcome === "partial" ? 1 : 0, jobsAdded: 0, jobsUpdated: 0,
+          jobsFiltered: 0, jobsArchived: 0, platform: "greenhouse", duration: 10,
+        }),
+      });
+    });
+    setItems(items);
+    await projector.reconcileSession("session-1");
+    expect(sessionStore.completeSession).toHaveBeenCalledWith("session-1", expected);
+    const batch = await projector.buildBatchResult("session-1", items);
+    expect(batch.summary).toMatchObject({
+      successfulCompanies: successCount,
+      partialCompanies: problem === "partial" ? 1 : 0,
+      failedCompanies: problem === "error" ? 1 : 0,
+      cancelledCompanies: problem === "cancelled" ? 1 : 0,
+    });
+  });
+
   it("wakes an event-driven waiter after terminal projection", async () => {
     const { projector, sessionStore, setItems } = createProjector();
     const controller = new AbortController();

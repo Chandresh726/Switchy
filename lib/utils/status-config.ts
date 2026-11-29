@@ -88,3 +88,13 @@ export function getSessionStatusConfig(status: string): StatusConfig {
   if (normalized === "error") normalized = "failed";
   return SESSION_STATUS_CONFIG[normalized] || SESSION_STATUS_CONFIG.in_progress;
 }
+
+export function getScrapeSessionStatusConfig(
+  status: string,
+  counts?: { partial: number; failed: number; cancelled: number }
+): StatusConfig {
+  const config = getSessionStatusConfig(status);
+  if (status !== "completed") return config;
+  const hasWarnings = counts && counts.partial + counts.failed + counts.cancelled > 0;
+  return { ...config, label: hasWarnings ? "Success with warnings" : "Success" };
+}

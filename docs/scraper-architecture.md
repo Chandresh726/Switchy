@@ -258,6 +258,21 @@ cannot exclude an advertised secondary or globally remote location.
 
 The queue provides at-least-once execution with idempotent completion. Platform fetches can be repeated after a crash, but committed job results are not repeated once their success or partial log exists.
 
+Overall run health is separate from each company's scrape outcome. A normally
+finished run is successful when at least 95% of eligible companies succeeded.
+Intentional skips are excluded, and a valid scrape with no new jobs is still a
+success. Runs below that threshold are partial when they produced usable results;
+runs with no usable results fail. Cancellation prevents a healthy-success result.
+Empty batches and batches consisting entirely of intentional skips remain clean
+no-ops. Existing stopped or failed sessions retain their terminal state.
+
+Scrape history shows “Success with warnings” when a successful run includes
+partial or failed companies, alongside separate success, partial, failure,
+cancellation, and skip counts. Partial companies are not counted as failed
+companies in batch summaries. Historical stored classifications are preserved;
+the new threshold applies as runs finish. Individual listing-completeness checks
+and missing-job archival protection remain unchanged.
+
 ## Discovery, updates and archival
 
 `openExternalIds` represents discovered listings independently of detail success.

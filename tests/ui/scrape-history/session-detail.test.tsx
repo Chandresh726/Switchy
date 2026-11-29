@@ -22,6 +22,8 @@ vi.mock("sonner", () => ({
 }));
 
 import { SessionDetail } from "@/components/scrape-history/session-detail";
+import { SessionCard } from "@/components/scrape-history/session-card";
+import { scrapeHistoryDetailResponseSchema } from "@/lib/api/contracts/history";
 import { resolveScrapeCompanyProgressStatus, type ScrapeCompanyProgressStatus } from "@/lib/scraper/progress-status";
 import { queryKeys } from "@/lib/query-keys";
 
@@ -148,6 +150,20 @@ function renderWithQueryClient(children: ReactNode) {
 describe("SessionDetail", () => {
   beforeEach(() => {
     mocks.push.mockReset();
+  });
+
+  it("shows success with warnings and exact company outcomes on a completed session card", () => {
+    const response = sessionResponse("completed");
+    const { session } = scrapeHistoryDetailResponseSchema.parse({
+      ...response,
+      session: { ...response.session, outcomeCounts: { success: 149, partial: 1, failed: 1, cancelled: 0, skipped: 0 } },
+    });
+    renderWithQueryClient(<SessionCard session={session} />);
+    expect(screen.getByText("Success with warnings")).toBeTruthy();
+    const summary = screen.getByRole("group", { name: "Company outcomes" });
+    expect(within(summary).getByText("149 succeeded")).toBeTruthy();
+    expect(within(summary).getByText("1 partial")).toBeTruthy();
+    expect(within(summary).getByText("1 failed")).toBeTruthy();
   });
 
   it("keeps session-wide counts in the overview and preserves the selected page through completion", async () => {

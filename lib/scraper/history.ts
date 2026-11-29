@@ -11,6 +11,7 @@ import {
   scrapeSessions,
   scrapingLogs,
 } from "@/lib/db/schema";
+import { countScrapeSessionOutcomes, type ScrapeSessionOutcomeCounts } from "@/lib/scraper/session-outcome";
 import { parseFetchResult } from "@/lib/scraper/queue/fetch-result-persistence";
 import {
   resolveScrapeCompanyProgressStatus,
@@ -32,7 +33,7 @@ export interface ScrapeHistoryRetentionStore {
   prune(retentionDays: number, now: Date): PruneScrapeHistoryResult;
 }
 
-type ScrapeSession = typeof scrapeSessions.$inferSelect;
+type ScrapeSession = typeof scrapeSessions.$inferSelect & { outcomeCounts?: ScrapeSessionOutcomeCounts };
 
 const HISTORY_LOOKUP_BATCH_SIZE = 200;
 
@@ -43,6 +44,7 @@ interface ScrapeProgressKey {
   queueItemId: string | null;
   standaloneLogId: number | null;
   status: ScrapeCompanyProgressStatus;
+  skipped?: boolean;
 }
 
 export interface ScrapeHistoryDetail {
@@ -279,7 +281,7 @@ export class DrizzleScrapeHistoryStore implements ScrapeHistoryStore {
     });
 
     return {
-      session,
+      session: { ...session, outcomeCounts: countScrapeSessionOutcomes(progressKeys) },
       logs,
       pagination: {
         total: progressKeys.length,
@@ -294,65 +296,79 @@ export class DrizzleScrapeHistoryStore implements ScrapeHistoryStore {
   }
 
   private getProgressKeys(sessionId: string): ScrapeProgressKey[] {
-    const queueKeys = this.database
-      .select({
-        queueItemId: scrapeQueueItems.id,
-        companyId: scrapeQueueItems.companyId,
-        companyName: companies.name,
-        status: scrapeQueueItems.status,
-        resultJson: scrapeQueueItems.resultJson,
-      })
-      .from(scrapeQueueItems)
-      .leftJoin(companies, eq(companies.id, scrapeQueueItems.companyId))
-      .where(eq(scrapeQueueItems.sessionId, sessionId))
-      .all();
-    const logKeys = this.database
-      .select({
-        logId: scrapingLogs.id,
-        companyId: scrapingLogs.companyId,
-        companyName: companies.name,
-        status: scrapingLogs.status,
-      })
-      .from(scrapingLogs)
-      .leftJoin(companies, eq(companies.id, scrapingLogs.companyId))
-      .where(eq(scrapingLogs.sessionId, sessionId))
-      .orderBy(scrapingLogs.startedAt, scrapingLogs.id)
-      .all();
-    const progress = new Map<string, ScrapeProgressKey>();
-    const latestLogs = new Map(logKeys.map((log) => [
-      log.companyId === null ? `log-${log.logId}` : `company-${log.companyId}`, log,
-    ]));
+    return this.getProgressKeysBySession([sessionId]).get(sessionId) ?? [];
+  }
 
-    for (const item of queueKeys) {
-      const key = `company-${item.companyId}`;
-      progress.set(key, {
-        key,
-        companyId: item.companyId,
-        companyName: item.companyName,
-        queueItemId: item.queueItemId,
-        standaloneLogId: null,
-        status: resolveScrapeCompanyProgressStatus(
-          item.status,
-          item.resultJson ? parseFetchResult(item.resultJson, item.companyId)?.outcome : undefined,
-          latestLogs.get(key)?.status
-        ),
-      });
+  private getProgressKeysBySession(sessionIds: string[]): Map<string, ScrapeProgressKey[]> {
+    const bySession = new Map<string, ScrapeProgressKey[]>();
+    for (const batch of chunkSqliteParameters(sessionIds, HISTORY_LOOKUP_BATCH_SIZE)) {
+      const queueKeys = this.database
+        .select({
+          queueItemId: scrapeQueueItems.id,
+          sessionId: scrapeQueueItems.sessionId,
+          companyId: scrapeQueueItems.companyId,
+          companyName: companies.name,
+          status: scrapeQueueItems.status,
+          resultJson: scrapeQueueItems.resultJson,
+        })
+        .from(scrapeQueueItems)
+        .leftJoin(companies, eq(companies.id, scrapeQueueItems.companyId))
+        .where(inArray(scrapeQueueItems.sessionId, batch))
+        .all();
+      const logKeys = this.database
+        .select({
+          logId: scrapingLogs.id,
+          sessionId: scrapingLogs.sessionId,
+          companyId: scrapingLogs.companyId,
+          companyName: companies.name,
+          status: scrapingLogs.status,
+        })
+        .from(scrapingLogs)
+        .leftJoin(companies, eq(companies.id, scrapingLogs.companyId))
+        .where(inArray(scrapingLogs.sessionId, batch))
+        .orderBy(scrapingLogs.startedAt, scrapingLogs.id)
+        .all();
+      for (const sessionId of batch) {
+        const progress = new Map<string, ScrapeProgressKey>();
+        const latestLogs = new Map(logKeys.filter((log) => log.sessionId === sessionId).map((log) => [
+          log.companyId === null ? `log-${log.logId}` : `company-${log.companyId}`, log,
+        ]));
+
+        for (const item of queueKeys.filter((item) => item.sessionId === sessionId)) {
+          const key = `company-${item.companyId}`;
+          const result = item.resultJson ? parseFetchResult(item.resultJson, item.companyId) : null;
+          progress.set(key, {
+            key,
+            companyId: item.companyId,
+            companyName: item.companyName,
+            queueItemId: item.queueItemId,
+            standaloneLogId: null,
+            skipped: item.status === "completed" && result?.skipped === true,
+            status: resolveScrapeCompanyProgressStatus(
+              item.status,
+              result?.outcome,
+              latestLogs.get(key)?.status
+            ),
+          });
+        }
+
+        for (const log of latestLogs.values()) {
+          const key = log.companyId === null ? `log-${log.logId}` : `company-${log.companyId}`;
+          if (progress.has(key)) continue;
+          progress.set(key, {
+            key,
+            companyId: log.companyId,
+            companyName: log.companyName,
+            queueItemId: null,
+            standaloneLogId: log.companyId === null ? log.logId : null,
+            status: resolveScrapeCompanyProgressStatus(undefined, undefined, log.status),
+          });
+        }
+
+        bySession.set(sessionId, Array.from(progress.values()));
+      }
     }
-
-    for (const log of latestLogs.values()) {
-      const key = log.companyId === null ? `log-${log.logId}` : `company-${log.companyId}`;
-      if (progress.has(key)) continue;
-      progress.set(key, {
-        key,
-        companyId: log.companyId,
-        companyName: log.companyName,
-        queueItemId: null,
-        standaloneLogId: log.companyId === null ? log.logId : null,
-        status: resolveScrapeCompanyProgressStatus(undefined, undefined, log.status),
-      });
-    }
-
-    return Array.from(progress.values());
+    return bySession;
   }
 
   /**
@@ -426,8 +442,12 @@ export class DrizzleScrapeHistoryStore implements ScrapeHistoryStore {
       .from(scrapeSessions)
       .get();
 
+    const outcomesBySession = this.getProgressKeysBySession(sessions.map((session) => session.id));
     return {
-      sessions,
+      sessions: sessions.map((session) => ({
+        ...session,
+        outcomeCounts: countScrapeSessionOutcomes(outcomesBySession.get(session.id) ?? []),
+      })),
       pagination: {
         total,
         limit,

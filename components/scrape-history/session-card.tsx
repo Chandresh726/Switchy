@@ -38,7 +38,7 @@ import {
   formatTime,
   formatDate,
 } from "@/lib/utils/format";
-import { getSessionStatusConfig } from "@/lib/utils/status-config";
+import { getScrapeSessionStatusConfig } from "@/lib/utils/status-config";
 import { cacheOwnership, queryKeys } from "@/lib/query-keys";
 import { getApiErrorMessage } from "@/lib/api/error-presentation";
 
@@ -50,7 +50,7 @@ export function SessionCard({ session }: SessionCardProps) {
   const [isDeleting, setIsDeleting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const queryClient = useQueryClient();
-  const statusConfig = getSessionStatusConfig(session.status);
+  const statusConfig = getScrapeSessionStatusConfig(session.status, session.outcomeCounts);
   const StatusIcon = statusConfig.icon;
   const displayTime = session.scheduledForAt ? new Date(session.scheduledForAt) : session.startedAt;
 
@@ -257,6 +257,15 @@ export function SessionCard({ session }: SessionCardProps) {
             </>
           )}
         </div>
+        {session.outcomeCounts && (
+          <div role="group" aria-label="Company outcomes" className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums">
+            <span className="text-emerald-400">{session.outcomeCounts.success} succeeded</span>
+            <span className="text-amber-400">{session.outcomeCounts.partial} partial</span>
+            <span className="text-red-400">{session.outcomeCounts.failed} failed</span>
+            {session.outcomeCounts.cancelled > 0 && <span className="text-muted-foreground">{session.outcomeCounts.cancelled} cancelled</span>}
+            {session.outcomeCounts.skipped > 0 && <span className="text-muted-foreground">{session.outcomeCounts.skipped} skipped</span>}
+          </div>
+        )}
       </div>
     </Link>
   );

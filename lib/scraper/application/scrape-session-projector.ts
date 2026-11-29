@@ -5,6 +5,7 @@ import type {
 } from "@/lib/scraper/infrastructure/types";
 import type { ILocalScrapeQueueRepository } from "@/lib/scraper/queue/types";
 import type { ScrapeSessionProjectionStore } from "@/lib/scraper/queue/projection-store";
+import { countScrapeSessionOutcomes, resolveScrapeSessionOutcome } from "@/lib/scraper/session-outcome";
 import {
   createFetchResultFromCommittedScrape,
   parseFetchResult,
@@ -67,9 +68,16 @@ export class ScrapeSessionProjector {
         ...progress,
       });
       if (terminalItems.length === items.length) {
+        const counts = countScrapeSessionOutcomes(results.map((result, index) => ({
+          status: terminalItems[index].status === "cancelled" ? "cancelled" : result.outcome,
+          skipped: result.skipped,
+        })));
+        const hasUsableResults = results.some((result) => !result.skipped && (
+          result.outcome === "success" || result.outcome === "partial" && result.jobsFound > 0
+        ));
         await this.sessionStore.completeSession(
           sessionId,
-          this.resolveSessionStatus(results)
+          resolveScrapeSessionOutcome(counts, hasUsableResults)
         );
       }
     } finally {
@@ -146,13 +154,10 @@ export class ScrapeSessionProjector {
   ): Promise<BatchFetchResult> {
     const results = await Promise.all(items.map((item) => this.toFetchResult(item)));
     const session = await this.projectionStore.getSession(sessionId);
-    const successfulCompanies = results.filter(
-      (result) => result.outcome === "success" && !result.skipped
-    ).length;
-    const skippedCompanies = results.filter((result) => result.skipped).length;
-    const failedCompanies = results.filter(
-      (result) => result.outcome !== "success"
-    ).length;
+    const counts = countScrapeSessionOutcomes(results.map((result, index) => ({
+      status: items[index].status === "cancelled" ? "cancelled" : result.outcome,
+      skipped: result.skipped,
+    })));
     const progress = this.calculateProgress(results);
 
     return {
@@ -160,9 +165,11 @@ export class ScrapeSessionProjector {
       results,
       summary: {
         totalCompanies: items.length,
-        successfulCompanies,
-        skippedCompanies,
-        failedCompanies,
+        successfulCompanies: counts.success,
+        partialCompanies: counts.partial,
+        skippedCompanies: counts.skipped,
+        failedCompanies: counts.failed,
+        cancelledCompanies: counts.cancelled,
         reusedCompanies: results.filter((result) => result.reusedFromSessionId).length,
         ...progress,
         totalDuration: Math.max(
@@ -220,19 +227,6 @@ export class ScrapeSessionProjector {
         0
       ),
     };
-  }
-
-  private resolveSessionStatus(
-    results: FetchResult[]
-  ): "completed" | "partial" | "failed" {
-    if (
-      results.length === 0 ||
-      results.every((result) => result.outcome === "success")
-    ) {
-      return "completed";
-    }
-    if (results.every((result) => result.outcome === "error")) return "failed";
-    return "partial";
   }
 
   private isTerminal(status: string): boolean {

@@ -176,8 +176,10 @@ export interface BatchFetchResult {
   summary: {
     totalCompanies: number;
     successfulCompanies: number;
+    partialCompanies: number;
     skippedCompanies: number;
     failedCompanies: number;
+    cancelledCompanies: number;
     /** Companies satisfied by a concurrent session's scrape instead of a new fetch. */
     reusedCompanies: number;
     totalJobsFound: number;

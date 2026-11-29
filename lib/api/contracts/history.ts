@@ -68,6 +68,13 @@ const scrapeSessionSchema = z.object({
   scheduledForAt: z.coerce.date().nullable().optional(),
   startedAt: z.coerce.date().nullable(),
   completedAt: z.coerce.date().nullable(),
+  outcomeCounts: z.object({
+    success: z.number().int().nonnegative(),
+    partial: z.number().int().nonnegative(),
+    failed: z.number().int().nonnegative(),
+    cancelled: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
+  }).optional(),
 }).passthrough();
 
 const matchSessionSchema = z.object({

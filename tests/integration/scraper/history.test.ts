@@ -16,6 +16,7 @@ import {
   DrizzleScrapeHistoryStore,
   pruneScrapeHistory,
 } from "@/lib/scraper/history";
+import { serializeFetchResult } from "@/lib/scraper/queue/fetch-result-persistence";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 
 vi.mock("@/lib/db", () => ({ db: {} }));
@@ -24,6 +25,35 @@ const sqlite = createSqliteTestHarness("switchy-scrape-history-");
 const createTestDatabase = () => sqlite.createDatabase().database;
 
 describe("deleteScrapeHistory", () => {
+  it("returns matching list/detail outcome counts across sessions, retries, and intentional skips", () => {
+    const database = createTestDatabase();
+    const company = database.insert(companies).values({ name: "Outcomes", careersUrl: "https://example.com/outcomes" }).returning().get();
+    database.insert(scrapeSessions).values([
+      { id: "warning-run", triggerSource: "manual", status: "completed" },
+      { id: "skip-run", triggerSource: "manual", status: "completed" },
+    ]).run();
+    database.insert(scrapingLogs).values([
+      { sessionId: "warning-run", companyId: company.id, status: "error", startedAt: new Date(1000) },
+      { sessionId: "warning-run", companyId: company.id, status: "success", startedAt: new Date(2000) },
+      { sessionId: "warning-run", companyId: null, status: "partial", startedAt: new Date(3000) },
+    ]).run();
+    database.insert(scrapeQueueItems).values({
+      id: "skip", sessionId: "skip-run", companyId: company.id, status: "completed",
+      resultJson: serializeFetchResult({
+        companyId: company.id, companyName: company.name, success: true, outcome: "success", skipped: true,
+        jobsFound: 0, jobsAdded: 0, jobsUpdated: 0, jobsFiltered: 0, jobsArchived: 0,
+        platform: "greenhouse", duration: 0,
+      }),
+    }).run();
+    const store = new DrizzleScrapeHistoryStore(database);
+    const rows = store.list({ limit: 20, offset: 0 }).sessions;
+    expect(rows.find((row) => row.id === "warning-run")?.outcomeCounts)
+      .toEqual({ success: 1, partial: 1, failed: 0, cancelled: 0, skipped: 0 });
+    expect(rows.find((row) => row.id === "skip-run")?.outcomeCounts)
+      .toEqual({ success: 0, partial: 0, failed: 0, cancelled: 0, skipped: 1 });
+    for (const row of rows) expect(store.getDetail(row.id)?.session.outcomeCounts).toEqual(row.outcomeCounts);
+  });
+
   it("rejects deletion of a specific active scrape session", () => {
     const database = createTestDatabase();
     database.insert(scrapeSessions).values({

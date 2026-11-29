@@ -35,7 +35,7 @@ import {
 } from "@/lib/api/clients/history";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/utils/format";
-import { getSessionStatusConfig } from "@/lib/utils/status-config";
+import { getScrapeSessionStatusConfig } from "@/lib/utils/status-config";
 import { useScrapeSession } from "@/lib/hooks/use-scrape-session";
 import { useProgressRefresh } from "@/lib/hooks/use-progress-refresh";
 import { cacheOwnership, queryKeys } from "@/lib/query-keys";
@@ -122,7 +122,8 @@ export function SessionDetail({ sessionId }: SessionDetailProps) {
   }
 
   const { session, logs, pagination, hasActiveWork, queueItems, progressCounts } = data;
-  const sessionStatusConfig = getSessionStatusConfig(session.status);
+  const sessionStatusConfig = getScrapeSessionStatusConfig(session.status, session.outcomeCounts ?? progressCounts);
+  const outcomeCounts = session.outcomeCounts ?? { ...progressCounts, skipped: 0 };
   const SessionStatusIcon = sessionStatusConfig.icon;
   const sessionDisplayTime = session.scheduledForAt ? new Date(session.scheduledForAt) : session.startedAt;
   const finished = progressCounts.success + progressCounts.partial + progressCounts.failed + progressCounts.cancelled;
@@ -273,9 +274,10 @@ export function SessionDetail({ sessionId }: SessionDetailProps) {
           className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1.5 border-t border-border/60 px-5 py-3 text-xs tabular-nums"
         >
           <span className="mr-auto text-muted-foreground">{finished} of {totalCompanies} finished</span>
-          <span className="text-emerald-400">{progressCounts.success} successful</span>
-          <span className="text-amber-400">{progressCounts.partial} partial</span>
-          <span className="text-red-400">{progressCounts.failed} failed</span>
+          <span className="text-emerald-400">{outcomeCounts.success} successful</span>
+          <span className="text-amber-400">{outcomeCounts.partial} partial</span>
+          <span className="text-red-400">{outcomeCounts.failed} failed</span>
+          {outcomeCounts.skipped > 0 && <span className="text-muted-foreground">{outcomeCounts.skipped} skipped</span>}
           <span className="text-blue-400">{progressCounts.running} running</span>
           <span className="text-muted-foreground">{progressCounts.queued} waiting</span>
           {progressCounts.cancelled > 0 && (
