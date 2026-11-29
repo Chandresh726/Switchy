@@ -114,9 +114,10 @@ function parseTabFromSearchParams(searchParams: URLSearchParams): TabType {
   return tab === "saved" || tab === "applied" || tab === "archived" ? tab : "all";
 }
 
-function buildQueryString(filters: Filters, tab: TabType, scrapeSessionId?: string): string {
+function buildQueryString(filters: Filters, tab: TabType, scrapeSessionId?: string, notificationId?: string): string {
   const params = new URLSearchParams();
   if (scrapeSessionId) params.set("scrapeSessionId", scrapeSessionId);
+  if (notificationId) params.set("notificationId", notificationId);
   
   if (tab !== "all") params.set("tab", tab);
   if (filters.search) params.set("search", filters.search);
@@ -154,9 +155,11 @@ export function JobList() {
   const [debouncedLocationSearch, setDebouncedLocationSearch] = useState("");
   const [debouncedDepartment, setDebouncedDepartment] = useState("");
   const scrapeSessionId = searchParams.get("scrapeSessionId") ?? undefined;
+  const notificationId = searchParams.get("notificationId") ?? undefined;
 
   // Ref to track if initialization has occurred (prevents re-parsing on URL changes)
   const hasInitializedRef = useRef(false);
+  const initializedScopeRef = useRef<string | null>(null);
 
   // Pagination state
   const [pageSize, setPageSize] = useState(25);
@@ -165,7 +168,9 @@ export function JobList() {
   // Load filters from URL params and localStorage on mount
   useEffect(() => {
     // Prevent re-parsing on subsequent URL changes after initial load
-    if (hasInitializedRef.current) return;
+    const scope = notificationId ?? scrapeSessionId ?? "";
+    if (hasInitializedRef.current && initializedScopeRef.current === scope) return;
+    initializedScopeRef.current = scope;
 
     const urlFilters = parseFiltersFromSearchParams(searchParams);
     const urlTab = parseTabFromSearchParams(searchParams);
@@ -177,7 +182,7 @@ export function JobList() {
     const finalTab = urlTab;
     
     // Defer state updates to avoid React rendering conflicts
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       setFilters(finalFilters);
       setActiveTab(finalTab);
       setDebouncedSearch(finalFilters.search);
@@ -186,8 +191,10 @@ export function JobList() {
       setIsInitialized(true);
       setIsInitialLoad(false);
       hasInitializedRef.current = true;
+      setCurrentPage(1);
     }, 0);
-  }, [searchParams]);
+    return () => clearTimeout(timer);
+  }, [searchParams, notificationId, scrapeSessionId]);
 
   // Save filters to localStorage and sync to URL when they change
   useEffect(() => {
@@ -201,14 +208,14 @@ export function JobList() {
   
   // Debounced URL update to avoid history spam
   const updateUrl = useCallback((newFilters: Filters, newTab: TabType) => {
-    const queryString = buildQueryString(newFilters, newTab, scrapeSessionId);
+    const queryString = buildQueryString(newFilters, newTab, scrapeSessionId, notificationId);
     const currentUrl = `/jobs${queryString}`;
     
     // Only update if the URL is different from current
     if (typeof window !== 'undefined' && window.location.pathname + window.location.search !== currentUrl) {
       router.replace(currentUrl, { scroll: false });
     }
-  }, [router, scrapeSessionId]);
+  }, [router, scrapeSessionId, notificationId]);
   
   // Debounced URL sync
   useEffect(() => {
@@ -283,8 +290,9 @@ export function JobList() {
     return {
       search: debouncedSearch || undefined,
       scrapeSessionId,
+      notificationId,
       status: effectiveStatus || undefined,
-      excludeStatus: !effectiveStatus && activeTab === "all" ? ["archived" as const] : undefined,
+      excludeStatus: !notificationId && !effectiveStatus && activeTab === "all" ? ["archived" as const] : undefined,
       companyIds: filters.companyIds.length > 0
         ? filters.companyIds.map((id) => Number(id))
         : undefined,
@@ -307,6 +315,7 @@ export function JobList() {
   }, [
     debouncedSearch,
     scrapeSessionId,
+    notificationId,
     effectiveStatus,
     activeTab,
     filters.companyIds,
@@ -452,11 +461,13 @@ export function JobList() {
         isFetching={isFetching}
       />
 
-      {scrapeSessionId && (
+      {(scrapeSessionId || notificationId) && (
         <div className="mt-3 flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3 py-2">
           <Sparkles className="size-4 shrink-0 text-emerald-500" aria-hidden="true" />
           <p className="min-w-0 flex-1 text-xs">
-            Showing jobs matched in one automatic scrape.
+            {notificationId
+              ? "Showing jobs included in this alert. Scores and statuses may have changed."
+              : "Showing jobs matched in one automatic scrape."}
           </p>
           <Button
             type="button"

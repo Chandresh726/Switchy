@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,6 +21,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Switch } from "@/components/ui/switch";
 import {
   getNativeNotificationPermission,
+  getNotificationHistory,
   openNativeNotificationSettings,
   requestNativeNotificationPermission,
   sendTestNotification,
@@ -53,6 +55,13 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
     staleTime: 10_000,
   });
   const permission = permissionQuery.data?.permission;
+  const [showHistory, setShowHistory] = useState(false);
+  const historyQuery = useQuery({
+    queryKey: queryKeys.notifications.history(),
+    queryFn: getNotificationHistory,
+    enabled: showHistory,
+    refetchInterval: showHistory ? 30_000 : false,
+  });
 
   const toggleMutation = useMutation({
     mutationFn: async (nextEnabled: boolean): Promise<NativeNotificationPermission | null> => {
@@ -66,10 +75,11 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
         return null;
       }
 
-      const { permission: granted } = await requestNativeNotificationPermission();
+      const response = await requestNativeNotificationPermission();
+      const granted = response.permission;
       queryClient.setQueryData(
         queryKeys.notifications.permission(),
-        { success: true, permission: granted }
+        response
       );
       if (granted !== "granted") return granted;
 
@@ -103,6 +113,10 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
   const permissionBlocked = permission === "denied";
   const permissionUnavailable = permission === "unavailable";
   const permissionNeedsRequest = enabled && permission === "not_determined";
+  const presentation = permissionQuery.data?.presentation;
+  const bannersDisabled = permission === "granted" && (
+    presentation?.alerts === "disabled" || presentation?.alertStyle === "none"
+  );
 
   const thresholdMutation = useMutation({
     mutationFn: (value: string) => patchSettings({ notifications_match_score_threshold: Number(value) }),
@@ -148,7 +162,7 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
             />
           </Field>
 
-          {permissionBlocked || permissionUnavailable || permissionNeedsRequest ? (
+          {permissionBlocked || permissionUnavailable || permissionNeedsRequest || bannersDisabled ? (
             <div
               className="border-amber-500/25 bg-amber-500/5 flex items-start gap-3 rounded-lg border px-3 py-2.5"
               aria-live="polite"
@@ -161,14 +175,18 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
                 <p className="text-xs font-medium">
                   {permissionBlocked
                     ? "Notifications are blocked"
-                    : permissionUnavailable
+                    : bannersDisabled
+                      ? "Notification banners are off"
+                      : permissionUnavailable
                       ? "Native notifications could not start"
                       : "Finish notification setup"}
                 </p>
                 <p className="text-muted-foreground mt-0.5 text-xs">
                   {permissionBlocked
                     ? "Allow Switchy in macOS Notification Settings."
-                    : permissionUnavailable
+                    : bannersDisabled
+                      ? "Enable Banners or Alerts in macOS Notification Settings. Alerts cannot appear until banners are enabled."
+                      : permissionUnavailable
                       ? "Restart Switchy, then check permission again."
                       : "Allow Switchy to show alerts on this device."}
                 </p>
@@ -183,13 +201,13 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
                   || toggleMutation.isPending
                 }
                 onClick={() => {
-                  if (permissionBlocked) openSettingsMutation.mutate();
+                  if (permissionBlocked || bannersDisabled) openSettingsMutation.mutate();
                   else if (permissionUnavailable) void permissionQuery.refetch();
                   else toggleMutation.mutate(true);
                 }}
               >
                 <Settings2 data-icon="inline-start" aria-hidden="true" />
-                {permissionBlocked
+                {permissionBlocked || bannersDisabled
                   ? "Open Settings"
                   : permissionUnavailable
                     ? "Check again"
@@ -223,13 +241,13 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
         </FieldGroup>
       </CardContent>
       <CardFooter className="block">
-        <details className="group">
+        <details className="group" onToggle={(event) => setShowHistory(event.currentTarget.open)}>
           <summary className="text-muted-foreground hover:text-foreground flex cursor-pointer list-none items-center justify-between text-xs font-medium">
             Advanced
             <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden="true" />
           </summary>
           <div className="mt-4 flex items-center justify-between gap-3">
-            <p className="text-muted-foreground text-xs">Verify delivery on this device.</p>
+            <p className="text-muted-foreground text-xs">Send a test to this device.</p>
             <Button
               type="button"
               variant="outline"
@@ -237,6 +255,7 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
               disabled={
                 !enabled
                 || permission !== "granted"
+                || bannersDisabled
                 || testMutation.isPending
               }
               onClick={() => testMutation.mutate()}
@@ -244,6 +263,30 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
               <Send data-icon="inline-start" aria-hidden="true" />
               {testMutation.isPending ? "Sending…" : "Send test"}
             </Button>
+          </div>
+          <div className="mt-4 space-y-3 text-xs" aria-live="polite">
+            <p className="font-medium">Recent alerts</p>
+            <p className="text-muted-foreground">
+              Alerts follow automatic scraping and matching. Submitted means macOS accepted the alert;
+              it does not confirm that you saw it.
+            </p>
+            {historyQuery.isError ? <p>Recent alerts could not be loaded.</p> : null}
+            {historyQuery.isPending ? <p>Loading recent alerts…</p> : null}
+            {historyQuery.data?.notifications.length === 0 ? <p>No recent alerts.</p> : null}
+            {historyQuery.data?.notifications.map((notification) => (
+              <div key={notification.id} className="space-y-1 border-t border-border pt-3">
+                <Link href={notification.path} className="font-medium hover:underline">
+                  {notification.title}
+                </Link>
+                {notification.body ? <p className="text-muted-foreground">{notification.body}</p> : null}
+                <p className="text-muted-foreground">
+                  {notification.status === "sent" ? "Submitted to macOS"
+                    : notification.status === "failed" ? "Delivery failed" : "Waiting for delivery"}
+                  {" · "}{new Date(notification.deliveredAt ?? notification.createdAt).toLocaleString()}
+                </p>
+                {notification.lastError ? <p className="text-amber-500">{notification.lastError}</p> : null}
+              </div>
+            ))}
           </div>
         </details>
       </CardFooter>

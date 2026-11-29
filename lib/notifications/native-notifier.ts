@@ -1,6 +1,8 @@
 import type { ChildProcess } from "node:child_process";
 
 import { ValidationError } from "@/lib/api";
+import { notificationPermissionResponseSchema } from "@/lib/api/contracts/notifications";
+import type { NotificationPermissionResponse } from "@/lib/api/contracts/notifications";
 
 const HELPER_STARTUP_TIMEOUT_MS = 10_000;
 const HELPER_REQUEST_TIMEOUT_MS = 10_000;
@@ -11,13 +13,14 @@ const NOTIFICATION_SETTINGS_URL =
 
 const spawnProcess = process.getBuiltinModule("node:child_process").spawn;
 
-export type NativeNotificationPermission =
+type NativeNotificationPermission =
   | "granted"
   | "denied"
   | "not_determined"
   | "unavailable";
 
 interface NativeNotificationInput {
+  id?: string;
   title: string;
   body: string;
   path: string;
@@ -32,6 +35,8 @@ type HelperMessage = {
   id?: string;
   permission?: string;
   error?: string;
+  error_code?: string;
+  presentation?: unknown;
 } | {
   event: "protocol_error";
   error?: string;
@@ -108,10 +113,9 @@ function failPendingRequests(runtime: HelperRuntime, error: Error): void {
 }
 
 function detachHelper(runtime: HelperRuntime, child: ChildProcess, error: Error): void {
-  if (runtime.process === child) {
-    runtime.process = null;
-    runtime.buffer = "";
-  }
+  if (runtime.process !== child) return;
+  runtime.process = null;
+  runtime.buffer = "";
   failPendingRequests(runtime, error);
 }
 
@@ -142,7 +146,12 @@ function handleHelperMessage(runtime: HelperRuntime, line: string): void {
   runtime.pending.delete(message.request_id);
   clearTimeout(pending.timer);
   if (message.success) pending.resolve(message);
-  else pending.reject(new Error(message.error ?? "Native notification request failed"));
+  else if (message.error_code === "banners_disabled") {
+    pending.reject(new ValidationError(
+      "Switchy notification banners are disabled. Enable banners in macOS Notification Settings.",
+      "native_notification_banners_disabled", 400
+    ));
+  } else pending.reject(new Error(message.error ?? "Native notification request failed"));
 }
 
 function consumeHelperOutput(runtime: HelperRuntime, chunk: string): void {
@@ -178,6 +187,11 @@ function spawnHelper(runtime: HelperRuntime): Promise<ChildProcess> {
     timer.unref();
 
     runtime.ready = () => finish();
+    child.stdin?.on("error", (error) => {
+      detachHelper(runtime, child, error);
+      finish(error);
+      child.kill();
+    });
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => consumeHelperOutput(runtime, chunk));
     child.on("error", (error) => {
@@ -195,11 +209,11 @@ function spawnHelper(runtime: HelperRuntime): Promise<ChildProcess> {
 }
 
 function startHelper(runtime: HelperRuntime): Promise<ChildProcess> {
+  if (runtime.starting) return runtime.starting;
   const running = runtime.process;
   if (running && running.exitCode === null && !running.killed) {
     return Promise.resolve(running);
   }
-  if (runtime.starting) return runtime.starting;
 
   const starting = spawnHelper(runtime).finally(() => {
     if (runtime.starting === starting) runtime.starting = null;
@@ -255,10 +269,7 @@ function normalizedPermission(value: unknown): NativeNotificationPermission {
     : "unavailable";
 }
 
-async function notificationPermission(request: boolean): Promise<{
-  success: true;
-  permission: NativeNotificationPermission;
-}> {
+async function notificationPermission(request: boolean): Promise<NotificationPermissionResponse> {
   if (process.platform !== "darwin") return { success: true, permission: "unavailable" };
   try {
     const response = await helperRequest(
@@ -266,24 +277,21 @@ async function notificationPermission(request: boolean): Promise<{
       { request },
       request ? PERMISSION_REQUEST_TIMEOUT_MS : HELPER_REQUEST_TIMEOUT_MS
     );
-    return { success: true, permission: normalizedPermission(response.permission) };
+    return notificationPermissionResponseSchema.parse({
+      success: true, permission: normalizedPermission(response.permission),
+      presentation: response.presentation,
+    });
   } catch (error) {
     console.error("[Notifications] Failed to check native permission:", error);
     return { success: true, permission: "unavailable" };
   }
 }
 
-export function getNativeNotificationPermission(): Promise<{
-  success: true;
-  permission: NativeNotificationPermission;
-}> {
+export function getNativeNotificationPermission(): Promise<NotificationPermissionResponse> {
   return notificationPermission(false);
 }
 
-export function prepareNativeNotifications(): Promise<{
-  success: true;
-  permission: NativeNotificationPermission;
-}> {
+export function prepareNativeNotifications(): Promise<NotificationPermissionResponse> {
   return notificationPermission(true);
 }
 
@@ -331,7 +339,7 @@ export async function sendNativeNotification(input: NativeNotificationInput): Pr
   const url = localDestination(input.path);
   try {
     const response = await helperRequest("show", {
-      id: crypto.randomUUID(),
+      id: input.id ?? crypto.randomUUID(),
       title: input.title,
       body: input.body,
       url,

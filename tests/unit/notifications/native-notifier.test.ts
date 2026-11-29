@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => {
     exitCode: null as number | null,
     killed: false,
     kill: vi.fn(),
-    stdin: { write: vi.fn() },
+    stdin: { write: vi.fn(), on: vi.fn() },
     stdout: {
       setEncoding: vi.fn(),
       on: vi.fn((event: string, listener: (chunk: string) => void) => {
@@ -110,6 +110,39 @@ describe("native notifier", () => {
 
     expect(mocks.spawn).toHaveBeenCalledTimes(1);
     expect(mocks.helper.stdin.write).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for readiness for concurrent requests and preserves a supplied delivery ID", async () => {
+    mocks.spawn.mockImplementation(() => mocks.helper);
+    replyOnce({ id: "stable-delivery-id" });
+    replyOnce({ permission: "granted" });
+    const { sendNativeNotification, getNativeNotificationPermission } = await import("@/lib/notifications/native-notifier");
+    const delivery = sendNativeNotification({ id: "stable-delivery-id", title: "Match", body: "Job", path: "/jobs" });
+    const permission = getNativeNotificationPermission();
+    await Promise.resolve();
+    expect(mocks.helper.stdin.write).not.toHaveBeenCalled();
+    emitHelperLine({ event: "ready" });
+    await Promise.all([delivery, permission]);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+    expect(JSON.parse(mocks.helper.stdin.write.mock.calls[0][0])).toMatchObject({ id: "stable-delivery-id" });
+  });
+
+  it("reports banner and sound permissions independently", async () => {
+    const presentation = { alerts: "disabled", sounds: "enabled", notificationCenter: "enabled", alertStyle: "none" };
+    replyOnce({ permission: "granted", presentation });
+    const { getNativeNotificationPermission } = await import("@/lib/notifications/native-notifier");
+    await expect(getNativeNotificationPermission()).resolves.toEqual({ success: true, permission: "granted", presentation });
+  });
+
+  it("explains a banner refusal without reporting successful delivery", async () => {
+    mocks.helper.stdin.write.mockImplementationOnce((line: string) => {
+      const request = JSON.parse(line) as { request_id: string };
+      queueMicrotask(() => emitHelperLine({ event: "response", request_id: request.request_id, success: false, error_code: "banners_disabled" }));
+      return true;
+    });
+    const { sendNativeNotification } = await import("@/lib/notifications/native-notifier");
+    await expect(sendNativeNotification({ title: "Match", body: "Job", path: "/jobs" }))
+      .rejects.toMatchObject({ code: "native_notification_banners_disabled" });
   });
 
   it("rejects notification destinations that escape the local Switchy origin", async () => {

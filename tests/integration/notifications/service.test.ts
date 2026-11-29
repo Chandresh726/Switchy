@@ -10,6 +10,7 @@ import {
   matchResults,
   matchSessions,
   notificationDeliveries,
+  notificationJobAlerts,
   scrapeMatchOutbox,
   scrapeSessions,
   settings,
@@ -162,6 +163,10 @@ function mockNotificationRuntime(
   database: ReturnType<typeof harness.createDatabase>["database"]
 ): void {
   vi.doMock("@/lib/db", () => ({ db: database }));
+  vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
+    getCurrentMatchContext: vi.fn().mockResolvedValue({ candidateFingerprint: "candidate", scoringPolicyVersion: "v1" }),
+  }));
   vi.doMock("@/lib/encryption", () => ({
     decryptSecret: (value: string) => value,
     encryptSecret: (value: string) => value,
@@ -172,6 +177,80 @@ function mockNotificationRuntime(
 }
 
 describe("scheduled match notifications", () => {
+  it.each(["archived", "applied", "rejected"] as const)("does not announce a %s job", async (status) => {
+    const { database } = harness.createDatabase();
+    const seeded = await seedMatchedScrape(database, "scheduler", "81");
+    database.update(jobs).set({ status }).where(eq(jobs.id, seeded.job.id)).run();
+    seedNotificationSettings(database);
+    mockNotificationRuntime(database);
+    const { dispatchScheduledMatchNotifications } = await import("@/lib/notifications/service");
+    expect(await dispatchScheduledMatchNotifications()).toBe(0);
+    expect(mocks.sendNativeNotification).not.toHaveBeenCalled();
+  });
+
+  it("rejects an old profile's high score when the current profile scores below threshold", async () => {
+    const { database } = harness.createDatabase();
+    const seeded = await seedMatchedScrape(database, "scheduler", "82");
+    const old = database.select().from(matchResults).get()!;
+    database.update(matchResults).set({ candidateFingerprint: "old-profile" }).where(eq(matchResults.id, old.id)).run();
+    database.insert(matchResults).values({ ...old, id: "current-result", score: 20 }).run();
+    seedNotificationSettings(database);
+    mockNotificationRuntime(database);
+    const { dispatchScheduledMatchNotifications } = await import("@/lib/notifications/service");
+    expect(await dispatchScheduledMatchNotifications()).toBe(0);
+    const { listJobs } = await import("@/lib/application/jobs-service");
+    const result = await listJobs(jobsQuerySchema.parse({ scrapeSessionId: seeded.scrapeSessionId, minScore: 75 }));
+    expect(result.jobs).toEqual([]);
+  });
+
+  it("announces an unchanged result only once across scrapes and keeps the exact alert destination", async () => {
+    const { database } = harness.createDatabase();
+    const first = await seedMatchedScrape(database, "scheduler", "83");
+    const second = await seedMatchedScrape(database, "scheduler", "84");
+    database.update(matchLogs).set({ jobId: first.job.id, matchResultId: "result-83" })
+      .where(eq(matchLogs.sessionId, second.matchSessionId)).run();
+    seedNotificationSettings(database);
+    mockNotificationRuntime(database);
+    mocks.sendNativeNotification.mockResolvedValue(undefined);
+    const { dispatchScheduledMatchNotifications, getNotificationHistory } = await import("@/lib/notifications/service");
+    expect(await dispatchScheduledMatchNotifications()).toBe(1);
+    const [alert] = database.select().from(notificationDeliveries).where(eq(notificationDeliveries.status, "sent")).all();
+    expect(database.select().from(notificationJobAlerts).all()).toHaveLength(1);
+    // Later status/score changes must not make this alert's job disappear.
+    database.update(jobs).set({ status: "archived" }).where(eq(jobs.id, first.job.id)).run();
+    database.update(matchResults).set({ score: 20 }).where(eq(matchResults.id, "result-83")).run();
+    const { listJobs } = await import("@/lib/application/jobs-service");
+    const result = await listJobs(jobsQuerySchema.parse({ notificationId: alert.id }));
+    expect(result.jobs.map((job) => job.id)).toEqual([first.job.id]);
+    const history = await getNotificationHistory();
+    expect(history.notifications).toEqual([expect.objectContaining({
+      id: alert.id, status: "sent", body: expect.stringContaining("88% match"),
+      path: `/jobs?notificationId=${alert.id}&sortBy=matchScore&sortOrder=desc`,
+    })]);
+  });
+
+  it("remembers pre-upgrade announcements and retains deduplication after history pruning", async () => {
+    const { database } = harness.createDatabase();
+    const first = await seedMatchedScrape(database, "scheduler", "85");
+    const second = await seedMatchedScrape(database, "scheduler", "86");
+    database.update(matchLogs).set({ jobId: first.job.id, matchResultId: "result-85" })
+      .where(eq(matchLogs.sessionId, second.matchSessionId)).run();
+    database.insert(notificationDeliveries).values({
+      id: crypto.randomUUID(), scrapeSessionId: first.scrapeSessionId,
+      threshold: 75, matchCount: 1, bestJobId: first.job.id, status: "sent",
+    }).run();
+    seedNotificationSettings(database);
+    mockNotificationRuntime(database);
+    const { dispatchScheduledMatchNotifications } = await import("@/lib/notifications/service");
+    expect(await dispatchScheduledMatchNotifications()).toBe(0);
+    database.delete(notificationDeliveries).where(eq(notificationDeliveries.scrapeSessionId, first.scrapeSessionId)).run();
+    expect(database.select().from(notificationJobAlerts).all()).toEqual([
+      { jobId: first.job.id, candidateFingerprint: "candidate", deliveryId: null },
+    ]);
+    database.delete(notificationDeliveries).where(eq(notificationDeliveries.scrapeSessionId, second.scrapeSessionId)).run();
+    expect(await dispatchScheduledMatchNotifications()).toBe(0);
+  });
+
   it("sends one aggregate for an eligible scheduled scrape and never for a manual scrape", async () => {
     const { database } = harness.createDatabase();
     const scheduled = await seedMatchedScrape(database, "scheduler", "01");
@@ -186,10 +265,12 @@ describe("scheduled match notifications", () => {
     await expect(dispatchScheduledMatchNotifications()).resolves.toBe(0);
 
     expect(mocks.sendNativeNotification).toHaveBeenCalledTimes(1);
+    const delivery = database.select().from(notificationDeliveries).get()!;
     expect(mocks.sendNativeNotification).toHaveBeenCalledWith({
+      id: `switchy-${delivery.id}`,
       title: "New profile match found",
       body: expect.stringContaining("Staff Engineer 01 at Acme 01 · 88% match"),
-      path: `/jobs?scrapeSessionId=${scheduled.scrapeSessionId}&minScore=75&sortBy=matchScore&sortOrder=desc`,
+      path: `/jobs?notificationId=${delivery.id}&sortBy=matchScore&sortOrder=desc`,
     });
 
     const deliveries = database.select().from(notificationDeliveries).all();
@@ -239,7 +320,7 @@ describe("scheduled match notifications", () => {
         completedAt: new Date("2026-08-27T09:30:00.000Z"),
       }).run();
     }
-    const scheduled = await seedMatchedScrape(database, "scheduler", "05");
+    await seedMatchedScrape(database, "scheduler", "05");
     seedNotificationSettings(database);
 
     mocks.sendNativeNotification.mockResolvedValue(undefined);
@@ -252,7 +333,7 @@ describe("scheduled match notifications", () => {
     expect(mocks.sendNativeNotification).toHaveBeenCalledOnce();
     expect(mocks.sendNativeNotification).toHaveBeenCalledWith(
       expect.objectContaining({
-        path: expect.stringContaining(scheduled.scrapeSessionId),
+        body: expect.stringContaining("Staff Engineer 05"),
       })
     );
     expect(database.select().from(notificationDeliveries)
@@ -318,7 +399,7 @@ describe("scheduled match notifications", () => {
 
   it("stops an active delivery batch immediately after opt-out", async () => {
     const { database } = harness.createDatabase();
-    const first = await seedMatchedScrape(database, "scheduler", "10", {
+    await seedMatchedScrape(database, "scheduler", "10", {
       scrapeCompletedAt: new Date("2026-08-27T10:02:00.000Z"),
     });
     const remaining = await seedMatchedScrape(database, "scheduler", "11", {
@@ -338,7 +419,7 @@ describe("scheduled match notifications", () => {
 
     expect(mocks.sendNativeNotification).toHaveBeenCalledOnce();
     expect(mocks.sendNativeNotification).toHaveBeenCalledWith(expect.objectContaining({
-      path: expect.stringContaining(first.scrapeSessionId),
+      body: expect.stringContaining("Staff Engineer 10"),
     }));
     expect(database.select().from(notificationDeliveries).all()).toHaveLength(1);
     expect(database.select().from(notificationDeliveries)
@@ -366,6 +447,7 @@ describe("scheduled match notifications", () => {
     vi.advanceTimersByTime(5 * 60 * 1_000 + 1);
     await expect(dispatchScheduledMatchNotifications()).resolves.toBe(1);
     expect(mocks.sendNativeNotification).toHaveBeenCalledTimes(2);
+    expect(mocks.sendNativeNotification.mock.calls[1][0]).toEqual(mocks.sendNativeNotification.mock.calls[0][0]);
   });
 
   it("automatically retries a failed delivery when its backoff expires", async () => {

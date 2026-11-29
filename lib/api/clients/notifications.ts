@@ -2,9 +2,16 @@ import {
   notificationActionResponseSchema,
   notificationPermissionResponseSchema,
   notificationTestResponseSchema,
+  notificationHistoryResponseSchema,
 } from "@/lib/api/contracts/notifications";
 
 import { apiCommand, apiGet } from "../client";
+
+export const getNotificationHistory = () => apiGet(
+  "/api/notifications",
+  notificationHistoryResponseSchema,
+  "Failed to load recent alerts"
+);
 
 export const getNativeNotificationPermission = () => apiGet(
   "/api/notifications/native",

@@ -165,6 +165,7 @@ export const queryKeys = {
   },
   notifications: {
     permission: () => ["notifications", "permission"] as const,
+    history: () => ["notifications", "history"] as const,
   },
   providers: {
     all: ["providers"] as const,

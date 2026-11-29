@@ -20,12 +20,13 @@ const mocks = vi.hoisted(() => ({
   getDashboard: vi.fn(),
   replace: vi.fn(),
   routeId: "42",
+  search: "",
 }));
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: mocks.routeId }),
   useRouter: () => ({ push: vi.fn(), replace: mocks.replace }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(mocks.search),
 }));
 
 vi.mock("@/lib/api/clients/companies", () => ({
@@ -138,6 +139,7 @@ function renderWithClient(ui: React.ReactNode) {
 
 describe("job data consumers", () => {
   beforeEach(() => {
+    mocks.search = "";
     localStorage.clear();
     mocks.routeId = "42";
     mocks.getJob.mockClear();
@@ -243,6 +245,17 @@ describe("job data consumers", () => {
       sortBy: "discoveredAt",
       sortOrder: "desc",
     }), expect.any(AbortSignal));
+  });
+
+  it("opens an alert's exact jobs without a score or archived-status filter", async () => {
+    const notificationId = "00000000-0000-4000-8000-000000000001";
+    mocks.search = `notificationId=${notificationId}&sortBy=matchScore&sortOrder=desc`;
+    mocks.getJobs.mockResolvedValue({ jobs: [listJob], totalCount: 1, hasMore: false });
+    renderWithClient(<JobList />);
+    expect(await screen.findByText(/Showing jobs included in this alert/)).toBeTruthy();
+    await waitFor(() => expect(mocks.getJobs).toHaveBeenCalledWith(expect.objectContaining({
+      notificationId, excludeStatus: undefined, minScore: undefined,
+    }), expect.any(AbortSignal)));
   });
 
   it("migrates the previous compatibility default to date added", async () => {

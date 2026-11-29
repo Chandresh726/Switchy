@@ -38,6 +38,7 @@ import {
   jobs,
   matchLogs,
   matchResults,
+  notificationJobAlerts,
   scrapingLogs,
 } from "@/lib/db/schema";
 import { JOB_STATUSES } from "@/lib/jobs/status";
@@ -174,6 +175,13 @@ export async function listJobs(query: JobsQuery, contextInput?: Awaited<ReturnTy
   const includeTotal = query.includeTotal !== "false";
   const fetchLimit = query.limit + (includeTotal ? 0 : 1);
   const conditions = baseConditions(query);
+  if (query.notificationId) {
+    conditions.push(exists(db.select({ jobId: notificationJobAlerts.jobId })
+      .from(notificationJobAlerts).where(and(
+        eq(notificationJobAlerts.deliveryId, query.notificationId),
+        eq(notificationJobAlerts.jobId, jobs.id)
+      ))));
+  }
   if (query.scrapeSessionId) {
     conditions.push(exists(
       db.select({ id: matchLogs.id })

@@ -73,7 +73,7 @@ static NSString *SwitchyPermissionName(UNAuthorizationStatus status) {
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
-  completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+  completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
@@ -131,19 +131,32 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
   [self.output send:response];
 }
 
-- (void)currentPermission:(void (^)(NSString *permission))completion {
+- (void)currentPermission:(void (^)(NSString *permission, NSDictionary *presentation))completion {
   [self.center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
     NSString *permission = SwitchyPermissionName(settings.authorizationStatus);
+    NSString *(^settingName)(UNNotificationSetting) = ^NSString *(UNNotificationSetting value) {
+      return value == UNNotificationSettingEnabled ? @"enabled"
+        : value == UNNotificationSettingDisabled ? @"disabled" : @"unknown";
+    };
+    NSString *style = settings.alertStyle == UNAlertStyleBanner ? @"banner"
+      : settings.alertStyle == UNAlertStyleAlert ? @"alert"
+      : settings.alertStyle == UNAlertStyleNone ? @"none" : @"unknown";
+    NSDictionary *presentation = @{
+      @"alerts": settingName(settings.alertSetting),
+      @"sounds": settingName(settings.soundSetting),
+      @"notificationCenter": settingName(settings.notificationCenterSetting),
+      @"alertStyle": style,
+    };
     dispatch_async(dispatch_get_main_queue(), ^{
-      completion(permission);
+      completion(permission, presentation);
     });
   }];
 }
 
 - (void)permissionForRequestId:(NSString *)requestId shouldRequest:(BOOL)shouldRequest {
-  [self currentPermission:^(NSString *permission) {
+  [self currentPermission:^(NSString *permission, NSDictionary *presentation) {
     if (!shouldRequest || ![permission isEqualToString:@"not_determined"]) {
-      [self respond:requestId success:YES extra:@{@"permission": permission}];
+      [self respond:requestId success:YES extra:@{@"permission": permission, @"presentation": presentation}];
       return;
     }
 
@@ -158,10 +171,10 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
                     extra:@{@"error": error.localizedDescription}];
             return;
           }
-          [self currentPermission:^(NSString *updatedPermission) {
+          [self currentPermission:^(NSString *updatedPermission, NSDictionary *updatedPresentation) {
             [self respond:requestId
                   success:YES
-                    extra:@{@"permission": updatedPermission}];
+                    extra:@{@"permission": updatedPermission, @"presentation": updatedPresentation}];
           }];
         });
       }];
@@ -183,7 +196,7 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
     return;
   }
 
-  [self currentPermission:^(NSString *permission) {
+  [self currentPermission:^(NSString *permission, NSDictionary *presentation) {
     if (![permission isEqualToString:@"granted"]) {
       [self respond:requestId
             success:NO
@@ -194,32 +207,52 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
       return;
     }
 
-    UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
-    content.title = title;
-    content.body = body;
-    content.sound = [UNNotificationSound defaultSound];
-    content.categoryIdentifier = SwitchyCategoryIdentifier;
-    content.threadIdentifier = SwitchyThreadIdentifier;
-    content.userInfo = @{SwitchyDestinationKey: destination.absoluteString};
-    UNNotificationRequest *notification = [UNNotificationRequest
-      requestWithIdentifier:identifier
-      content:content
-      trigger:nil];
-    __weak typeof(self) weakSelf = self;
-    [self.center addNotificationRequest:notification withCompletionHandler:^(NSError *error) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        typeof(self) strongSelf = weakSelf;
-        if (!strongSelf) return;
-        if (error) {
-          [strongSelf respond:requestId
-                      success:NO
-                        extra:@{@"error": error.localizedDescription}];
-        } else {
-          [strongSelf respond:requestId
-                      success:YES
-                        extra:@{@"id": identifier}];
+    // Never play an unexplained sound when the user cannot see a banner.
+    if (![presentation[@"alerts"] isEqualToString:@"enabled"]
+        || [presentation[@"alertStyle"] isEqualToString:@"none"]) {
+      [self respond:requestId success:NO extra:@{
+        @"error_code": @"banners_disabled",
+        @"error": @"Switchy notification banners are disabled",
+      }];
+      return;
+    }
+
+    // A lost acknowledgement must not create another alert while the original
+    // is still in Notification Center. IDs also remain stable across retries.
+    [self.center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *delivered) {
+      for (UNNotification *existing in delivered) {
+        if ([existing.request.identifier isEqualToString:identifier]) {
+          [self respond:requestId success:YES extra:@{@"id": identifier}];
+          return;
         }
-      });
+      }
+      UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+      content.title = title;
+      content.body = body;
+      content.sound = [UNNotificationSound defaultSound];
+      content.categoryIdentifier = SwitchyCategoryIdentifier;
+      content.threadIdentifier = SwitchyThreadIdentifier;
+      content.userInfo = @{SwitchyDestinationKey: destination.absoluteString};
+      UNNotificationRequest *notification = [UNNotificationRequest
+        requestWithIdentifier:identifier
+        content:content
+        trigger:nil];
+      __weak typeof(self) weakSelf = self;
+      [self.center addNotificationRequest:notification withCompletionHandler:^(NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          typeof(self) strongSelf = weakSelf;
+          if (!strongSelf) return;
+          if (error) {
+            [strongSelf respond:requestId
+                        success:NO
+                          extra:@{@"error": error.localizedDescription}];
+          } else {
+            [strongSelf respond:requestId
+                        success:YES
+                          extra:@{@"id": identifier}];
+          }
+        });
+      }];
     }];
   }];
 }

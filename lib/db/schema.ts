@@ -370,7 +370,7 @@ export const settings = sqliteTable("settings", {
   updatedAt: integer("updated_at", { mode: "timestamp" }).$defaultFn(() => new Date()),
 });
 
-// Internal idempotency ledger only; Switchy intentionally has no in-app notification inbox.
+// Delivery history and retry state. "sent" means accepted by the OS, not seen.
 export const notificationDeliveries = sqliteTable("notification_deliveries", {
   id: text("id").primaryKey(),
   scrapeSessionId: text("scrape_session_id")
@@ -384,6 +384,9 @@ export const notificationDeliveries = sqliteTable("notification_deliveries", {
   }).notNull().default("pending"),
   attemptCount: integer("attempt_count").notNull().default(0),
   lastError: text("last_error"),
+  title: text("title"),
+  body: text("body"),
+  destinationPath: text("destination_path"),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
   deliveredAt: integer("delivered_at", { mode: "timestamp" }),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
@@ -394,6 +397,17 @@ export const notificationDeliveries = sqliteTable("notification_deliveries", {
   thresholdCheck: check("notification_deliveries_threshold_check", sql`${table.threshold} >= 0 and ${table.threshold} <= 100`),
   matchCountCheck: check("notification_deliveries_match_count_check", sql`${table.matchCount} >= 0`),
   attemptCountCheck: check("notification_deliveries_attempt_count_check", sql`${table.attemptCount} >= 0`),
+}));
+
+// Retain announcement identity when scrape history is pruned. One alert per job
+// and candidate profile, including when matching reuses an unchanged result.
+export const notificationJobAlerts = sqliteTable("notification_job_alerts", {
+  jobId: integer("job_id").references(() => jobs.id, { onDelete: "cascade" }).notNull(),
+  candidateFingerprint: text("candidate_fingerprint").notNull(),
+  deliveryId: text("delivery_id").references(() => notificationDeliveries.id, { onDelete: "set null" }),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.jobId, table.candidateFingerprint] }),
+  deliveryIdx: index("notification_job_alerts_delivery_idx").on(table.deliveryId),
 }));
 
 // AI Providers - User-configured AI provider instances

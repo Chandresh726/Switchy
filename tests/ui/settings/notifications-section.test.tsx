@@ -6,6 +6,7 @@ import { NotificationsSection } from "@/components/settings/notifications-sectio
 
 const mocks = vi.hoisted(() => ({
   getNativeNotificationPermission: vi.fn(),
+  getNotificationHistory: vi.fn(),
   openNativeNotificationSettings: vi.fn(),
   patchSettings: vi.fn(),
   requestNativeNotificationPermission: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock("sonner", () => ({
 
 vi.mock("@/lib/api/clients/notifications", () => ({
   getNativeNotificationPermission: mocks.getNativeNotificationPermission,
+  getNotificationHistory: mocks.getNotificationHistory,
   openNativeNotificationSettings: mocks.openNativeNotificationSettings,
   requestNativeNotificationPermission: mocks.requestNativeNotificationPermission,
   sendTestNotification: mocks.sendTestNotification,
@@ -56,6 +58,7 @@ describe("NotificationsSection", () => {
       success: true,
       permission: "granted",
     });
+    mocks.getNotificationHistory.mockResolvedValue({ notifications: [] });
     mocks.openNativeNotificationSettings.mockResolvedValue({ success: true });
     mocks.patchSettings.mockResolvedValue({
       notifications_enabled: "true",
@@ -135,5 +138,31 @@ describe("NotificationsSection", () => {
 
     await waitFor(() => expect(mocks.sendTestNotification).toHaveBeenCalledOnce());
     expect(mocks.toastSuccess).toHaveBeenCalledWith("Test notification sent");
+  });
+
+  it("warns about sound-only permission and disables the delivery test", async () => {
+    mocks.getNativeNotificationPermission.mockResolvedValue({
+      success: true, permission: "granted",
+      presentation: { alerts: "disabled", sounds: "enabled", notificationCenter: "enabled", alertStyle: "none" },
+    });
+    renderNotifications(true);
+    expect(await screen.findByText("Notification banners are off")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Send test" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+    await waitFor(() => expect(mocks.openNativeNotificationSettings).toHaveBeenCalledOnce());
+  });
+
+  it("shows the persisted reason and destination of a recent alert", async () => {
+    mocks.getNotificationHistory.mockResolvedValue({ notifications: [{
+      id: "alert-id", title: "New profile match found", body: "Software Engineer at Acme · 88% match",
+      status: "sent", lastError: null, createdAt: "2026-11-29T05:33:10.000Z", deliveredAt: "2026-11-29T05:33:10.000Z",
+      path: "/jobs?notificationId=alert-id",
+    }] });
+    renderNotifications();
+    fireEvent.click(screen.getByText("Advanced"));
+    expect(await screen.findByText("Software Engineer at Acme · 88% match")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "New profile match found" }).getAttribute("href"))
+      .toBe("/jobs?notificationId=alert-id");
+    expect(screen.getByText(/Submitted to macOS ·/)).toBeTruthy();
   });
 });

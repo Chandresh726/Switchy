@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm";
 
 import { ValidationError } from "@/lib/api";
+import { buildPreferredMatchResultId } from "@/lib/ai/matcher/presentation-query";
 import { db } from "@/lib/db";
 import {
   aiWorkItems,
@@ -23,6 +24,7 @@ import {
   matchResults,
   matchSessions,
   notificationDeliveries,
+  notificationJobAlerts,
   scrapeSessions,
   scrapingLogs,
   settings as settingsTable,
@@ -36,6 +38,53 @@ import { sendNativeNotification } from "./native-notifier";
 const MAX_DELIVERY_ATTEMPTS = 3;
 const DELIVERY_RETRY_DELAY_MS = 5 * 60 * 1_000;
 const DELIVERY_BATCH_SIZE = 100;
+
+// Upgrades must also remember matches announced before the per-job ledger
+// existed. Run once per process and keep the rows after scrape-history pruning.
+function rememberPreviousAnnouncements(): void {
+  const state = processSingleton("notificationAnnouncementBackfill", () => ({ done: false }));
+  if (state.done) return;
+  const previous = db.selectDistinct({
+    jobId: matchLogs.jobId,
+    candidateFingerprint: matchResults.candidateFingerprint,
+    deliveryId: notificationDeliveries.id,
+  }).from(notificationDeliveries)
+    .innerJoin(scrapingLogs, eq(notificationDeliveries.scrapeSessionId, scrapingLogs.sessionId))
+    .innerJoin(aiWorkItems, eq(aiWorkItems.scrapingLogId, scrapingLogs.id))
+    .innerJoin(matchLogs, eq(matchLogs.sessionId, aiWorkItems.matchSessionId))
+    .innerJoin(matchResults, eq(matchLogs.matchResultId, matchResults.id))
+    .where(and(
+      eq(notificationDeliveries.status, "sent"),
+      eq(aiWorkItems.workType, "match_jobs"),
+      eq(matchLogs.status, "success"),
+      gte(matchLogs.score, notificationDeliveries.threshold),
+      notExists(db.select({ jobId: notificationJobAlerts.jobId }).from(notificationJobAlerts).where(and(
+        eq(notificationJobAlerts.jobId, matchResults.jobId),
+        eq(notificationJobAlerts.candidateFingerprint, matchResults.candidateFingerprint)
+      )))
+    )).all();
+  for (const row of previous) {
+    if (row.jobId !== null) db.insert(notificationJobAlerts).values({ ...row, jobId: row.jobId })
+      .onConflictDoNothing().run();
+  }
+  state.done = true;
+}
+
+export async function getNotificationHistory() {
+  const rows = await db.select().from(notificationDeliveries)
+    .where(notInArray(notificationDeliveries.status, ["skipped"]))
+    .orderBy(desc(notificationDeliveries.createdAt)).limit(10);
+  return { notifications: rows.map((row) => ({
+    id: row.id,
+    title: row.title ?? `${row.matchCount} profile ${row.matchCount === 1 ? "match" : "matches"}`,
+    body: row.body,
+    status: row.status,
+    lastError: row.lastError,
+    createdAt: row.createdAt.toISOString(),
+    deliveredAt: row.deliveredAt?.toISOString() ?? null,
+    path: row.destinationPath ?? `/jobs?scrapeSessionId=${encodeURIComponent(row.scrapeSessionId)}`,
+  })) };
+}
 
 interface NotificationDispatchSummary {
   sent: number;
@@ -56,7 +105,7 @@ export async function sendNotificationTest(): Promise<{ success: true; message: 
     body: "You’ll be notified when an automatic scrape finds jobs above your match threshold.",
     path: "/settings",
   });
-  return { success: true, message: "Test notification sent" };
+  return { success: true, message: "Test notification submitted to macOS" };
 }
 
 /**
@@ -117,6 +166,11 @@ async function runScheduledMatchNotifications(): Promise<NotificationDispatchSum
     return { sent: 0, nextRunAt: null };
   }
 
+  rememberPreviousAnnouncements();
+  const { getCurrentMatchContext } = await import("@/lib/ai/matcher/presentation");
+  const currentContext = await getCurrentMatchContext();
+  if (!currentContext) return { sent: 0, nextRunAt: null };
+
   const threshold = Number(settings.notifications_match_score_threshold);
   const retryBefore = new Date(Date.now() - DELIVERY_RETRY_DELAY_MS);
   const candidates = await db.select({
@@ -164,11 +218,13 @@ async function runScheduledMatchNotifications(): Promise<NotificationDispatchSum
   let sent = 0;
   let stoppedAfterOptOut = false;
   for (const candidate of candidates) {
+    const deliveryId = candidate.deliveryId ?? crypto.randomUUID();
     const matches = await db.select({
       jobId: jobs.id,
       title: jobs.title,
       companyName: companies.name,
-      score: matchLogs.score,
+      score: matchResults.score,
+      candidateFingerprint: matchResults.candidateFingerprint,
     }).from(matchLogs)
       .innerJoin(aiWorkItems, eq(matchLogs.sessionId, aiWorkItems.matchSessionId))
       .innerJoin(scrapingLogs, eq(aiWorkItems.scrapingLogId, scrapingLogs.id))
@@ -179,14 +235,21 @@ async function runScheduledMatchNotifications(): Promise<NotificationDispatchSum
         eq(scrapingLogs.sessionId, candidate.id),
         eq(aiWorkItems.workType, "match_jobs"),
         eq(matchLogs.status, "success"),
-        gte(matchLogs.score, threshold),
-        eq(matchResults.isStale, false)
+        gte(matchResults.score, threshold),
+        eq(matchResults.isStale, false),
+        eq(matchResults.candidateFingerprint, currentContext.candidateFingerprint),
+        eq(matchResults.id, buildPreferredMatchResultId(currentContext)),
+        inArray(jobs.status, ["new", "viewed", "interested"]),
+        notExists(db.select({ jobId: notificationJobAlerts.jobId }).from(notificationJobAlerts).where(and(
+          eq(notificationJobAlerts.jobId, jobs.id),
+          eq(notificationJobAlerts.candidateFingerprint, matchResults.candidateFingerprint),
+          or(isNull(notificationJobAlerts.deliveryId), notInArray(notificationJobAlerts.deliveryId, [deliveryId]))
+        )))
       ));
 
-    const uniqueMatches = [...new Map(matches.flatMap((match) =>
+    let uniqueMatches = [...new Map(matches.flatMap((match) =>
       match.score === null ? [] : [[match.jobId, { ...match, score: match.score }] as const]
     )).values()].sort((a, b) => b.score - a.score);
-    const best = uniqueMatches[0];
 
     if (!await notificationsAreEnabled()) {
       stoppedAfterOptOut = true;
@@ -195,12 +258,11 @@ async function runScheduledMatchNotifications(): Promise<NotificationDispatchSum
 
     // The attempt is counted when the row is claimed, not when it settles, so
     // that a crash between claiming and sending still consumes retry budget.
-    const deliveryId = candidate.deliveryId ?? crypto.randomUUID();
     const attemptCount = (candidate.deliveryAttemptCount ?? 0) + 1;
     const claim = {
       threshold,
       matchCount: uniqueMatches.length,
-      bestJobId: best?.jobId ?? null,
+      bestJobId: uniqueMatches[0]?.jobId ?? null,
       status: "pending" as const,
       attemptCount,
       updatedAt: new Date(),
@@ -224,6 +286,19 @@ async function runScheduledMatchNotifications(): Promise<NotificationDispatchSum
     }
     if (!claimed) continue;
 
+    // Reserve each job atomically across processes as well as scrape sessions.
+    // A retry keeps its reservation and uses the same native notification ID.
+    uniqueMatches = db.transaction((tx) => {
+      for (const match of uniqueMatches) tx.insert(notificationJobAlerts).values({
+        jobId: match.jobId, candidateFingerprint: match.candidateFingerprint, deliveryId,
+      }).onConflictDoNothing().run();
+      const owned = tx.select({ jobId: notificationJobAlerts.jobId }).from(notificationJobAlerts)
+        .where(eq(notificationJobAlerts.deliveryId, deliveryId)).all();
+      const ownedIds = new Set(owned.map((row) => row.jobId));
+      return uniqueMatches.filter((match) => ownedIds.has(match.jobId));
+    });
+    const best = uniqueMatches[0];
+
     if (!best) {
       await db.update(notificationDeliveries).set({
         status: "skipped",
@@ -237,12 +312,16 @@ async function runScheduledMatchNotifications(): Promise<NotificationDispatchSum
     }
 
     try {
+      const title = uniqueMatches.length === 1
+        ? "New profile match found"
+        : `${uniqueMatches.length} new profile matches found`;
+      const body = notificationBody(best, uniqueMatches.length);
+      const path = `/jobs?notificationId=${encodeURIComponent(deliveryId)}&sortBy=matchScore&sortOrder=desc`;
+      await db.update(notificationDeliveries).set({
+        title, body, destinationPath: path, matchCount: uniqueMatches.length, bestJobId: best.jobId,
+      }).where(eq(notificationDeliveries.id, deliveryId));
       await sendNativeNotification({
-        title: uniqueMatches.length === 1
-          ? "New profile match found"
-          : `${uniqueMatches.length} new profile matches found`,
-        body: notificationBody(best, uniqueMatches.length),
-        path: `/jobs?scrapeSessionId=${encodeURIComponent(candidate.id)}&minScore=${threshold}&sortBy=matchScore&sortOrder=desc`,
+        id: `switchy-${deliveryId}`, title, body, path,
       });
       await db.update(notificationDeliveries).set({
         status: "sent",
