@@ -194,18 +194,23 @@ describe("WorkdayScraper", () => {
     expect(result.openExternalIds).toHaveLength(2);
   });
 
-  it("reports rejected fields and keeps listing completeness partial when identity is invalid", async () => {
+  it("reports the page offset and rejected field types while retaining valid listings", async () => {
     const httpClient = directHttpClient();
-    vi.mocked(httpClient.post).mockResolvedValue({
-      total: 2, jobPostings: [listing(1), { ...listing(2), externalPath: null }],
+    vi.mocked(httpClient.post).mockImplementation(async (_url, body) => {
+      const { offset } = body as { offset: number };
+      return {
+        total: 22,
+        jobPostings: offset === 0 ? Array.from({ length: 20 }, (_, index) => listing(index + 1))
+          : [listing(21), { externalPath: null }],
+      };
     });
     const result = await new WorkdayScraper(httpClient, browserClient()).scrape(
       "https://acme.wd5.myworkdayjobs.com/Acme"
     );
     expect(result).toMatchObject({ outcome: "partial", listingCompleteness: "partial" });
     if (result.outcome === "error") throw new Error("Expected partial result");
-    expect(result.issues?.map((issue) => issue.message).join(" ")).toContain("invalid fields: externalPath");
-    expect(result.openExternalIds).toHaveLength(1);
+    expect(result.issues?.map((issue) => issue.message).join(" ")).toContain("offset 20 (title (missing), externalPath (null))");
+    expect(result.openExternalIds).toHaveLength(21);
   });
   it("uses direct HTTP without bootstrapping a browser on normal responses", async () => {
     const bootstrap = vi.fn(async () => {

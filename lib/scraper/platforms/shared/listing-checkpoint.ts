@@ -6,12 +6,15 @@ const MAX_AGE_MS = 30 * 60_000;
 const metadataSchema = z.object({
   createdAt: z.number(), total: z.number().int().nonnegative(),
   firstIds: z.array(z.string()), offsets: z.array(z.number().int().positive()),
+  rateLimited: z.boolean().optional(),
 });
 
 /** Public listing pages only. Cookie/session state never belongs in checkpoints. */
 export class ListingCheckpoint<T> {
   readonly pages = new Map<number, T[]>();
   readonly resumed: boolean;
+  readonly resumedAfterRateLimit: boolean;
+  private rateLimited = false;
   private readonly createdAt: number;
   private readonly expiresAt: Date;
   private readonly firstIds: string[];
@@ -34,6 +37,7 @@ export class ListingCheckpoint<T> {
           now - saved.data.createdAt < MAX_AGE_MS &&
           JSON.stringify(saved.data.firstIds) === JSON.stringify(this.firstIds)) {
         createdAt = saved.data.createdAt;
+        this.rateLimited = saved.data.rateLimited === true;
         const pageSchema = z.object({ createdAt: z.literal(createdAt), items: z.array(schema) });
         for (const offset of new Set(saved.data.offsets)) {
           if (offset % pageSize !== 0 || offset >= total) continue;
@@ -45,6 +49,7 @@ export class ListingCheckpoint<T> {
     this.createdAt = createdAt;
     this.expiresAt = new Date(createdAt + MAX_AGE_MS);
     this.resumed = this.pages.size > 0;
+    this.resumedAfterRateLimit = this.resumed && this.rateLimited;
     this.pages.set(0, first);
   }
 
@@ -60,9 +65,21 @@ export class ListingCheckpoint<T> {
     try {
       // Separate page records keep writes proportional to fetched data.
       this.state.set(`${this.key}:${offset}`, { createdAt: this.createdAt, items }, this.expiresAt);
-      this.state.set(this.key, { createdAt: this.createdAt, total: this.total,
-        firstIds: this.firstIds, offsets: [...this.pages.keys()].filter((value) => value > 0) }, this.expiresAt);
+      this.saveMetadata();
     } catch (error) { console.warn("Could not save listing checkpoint", error); }
+  }
+
+  markRateLimited(): void {
+    if (this.pages.size <= 1 || this.rateLimited) return;
+    this.rateLimited = true;
+    try { this.saveMetadata(); }
+    catch (error) { console.warn("Could not mark listing checkpoint as rate limited", error); }
+  }
+
+  private saveMetadata(): void {
+    this.state?.set(this.key, { createdAt: this.createdAt, total: this.total,
+      firstIds: this.firstIds, offsets: [...this.pages.keys()].filter((value) => value > 0),
+      rateLimited: this.rateLimited }, this.expiresAt);
   }
 
   clear(): void {

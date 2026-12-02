@@ -9,6 +9,7 @@ import type {
 import { BrowserSessionBootstrapError } from "@/lib/scraper/infrastructure/browser-session-error";
 import { throwIfScrapeAborted } from "@/lib/scraper/infrastructure/cancellation";
 import {
+  describeSourceRetryAfter,
   HttpError,
   type IHttpClient,
 } from "@/lib/scraper/infrastructure/http-client";
@@ -48,6 +49,13 @@ interface EightfoldSearchResponse {
 class EightfoldListError extends Error {
   constructor(readonly status?: number, readonly retryAfterMs?: number) {
     super(`Failed to fetch Eightfold jobs list (stage=list-page, offset=0${status === undefined ? "; network or invalid response" : `, HTTP ${status}`}).`);
+  }
+}
+
+class EightfoldListingThrottle extends HttpError {
+  constructor(response: Response, url: string, offset: number) {
+    super(429, `Failed to fetch Eightfold jobs: HTTP 429 (listing offset ${offset}, source Retry-After: ${describeSourceRetryAfter(response)})`,
+      url, response.headers);
   }
 }
 
@@ -138,6 +146,7 @@ interface EightfoldListFetchResult {
   missingOffsets: number[];
   sitemapRecoveryFailureStatuses: Array<number | null>;
   resumed: boolean;
+  resumedAfterRateLimit: boolean;
 }
 
 interface EightfoldDetailFetchResult {
@@ -492,9 +501,15 @@ export class EightfoldScraper extends AbstractBrowserScraper<EightfoldConfig> {
         url,
         "application/json",
         sessionCookies
-      );
+      ).catch((error: unknown) => {
+        if (error instanceof HttpError && error.isRateLimited) {
+          throw new HttpError(error.status, `${error.message} (listing offset ${start})`, error.url, error.responseHeaders);
+        }
+        throw error;
+      });
 
       if (!response.ok) {
+        if (response.status === 429) throw new EightfoldListingThrottle(response, url, start);
         throw new HttpError(
           response.status,
           `Failed to fetch Eightfold jobs: HTTP ${response.status}`,
@@ -602,7 +617,15 @@ export class EightfoldScraper extends AbstractBrowserScraper<EightfoldConfig> {
           const limits = failures.map((entry) => entry.reason as unknown)
             .filter((error): error is HttpError => error instanceof HttpError && error.isRateLimited)
             .sort((left, right) => (right.retryAfterMs ?? 0) - (left.retryAfterMs ?? 0));
-          throw limits[0] ?? failures[0].reason;
+          const longestLimit = limits[0];
+          if (!longestLimit) throw failures[0].reason;
+          checkpoint.markRateLimited();
+          const sourceLimit = limits.find((error) => error instanceof EightfoldListingThrottle);
+          // A peer can hit the local cooldown without making a request.
+          if (sourceLimit && sourceLimit !== longestLimit) {
+            throw new HttpError(sourceLimit.status, sourceLimit.message, sourceLimit.url, longestLimit.responseHeaders);
+          }
+          throw longestLimit;
         }
         const results = settled.map((entry) => entry.status === "fulfilled" ? entry.value : null);
 
@@ -631,7 +654,10 @@ export class EightfoldScraper extends AbstractBrowserScraper<EightfoldConfig> {
 
     if (missingOffsets.size > 0) {
       for (const offset of Array.from(missingOffsets).sort((a, b) => a - b)) {
-        const result = await fetchSafely(offset);
+        const result = await fetchSafely(offset).catch((error: unknown) => {
+          if (error instanceof HttpError && error.isRateLimited) checkpoint.markRateLimited();
+          throw error;
+        });
         if (!result?.data || !Array.isArray(result.data.positions)) continue;
         if (result.data.count === advertisedCount) checkpoint.save(offset, result.data.positions);
 
@@ -751,6 +777,7 @@ export class EightfoldScraper extends AbstractBrowserScraper<EightfoldConfig> {
       missingOffsets: Array.from(missingOffsets).sort((a, b) => a - b),
       sitemapRecoveryFailureStatuses,
       resumed: checkpoint.resumed,
+      resumedAfterRateLimit: checkpoint.resumedAfterRateLimit,
     };
   }
 
@@ -866,9 +893,16 @@ export class EightfoldScraper extends AbstractBrowserScraper<EightfoldConfig> {
     const recoveryFailureSummary = this.formatDetailFailureStatuses(
       result.sitemapRecoveryFailureStatuses
     );
+    const missing = result.missingOffsets.length;
+    const coverage = `${fetchedCount} of ${result.advertisedCount} advertised positions, ${missing} unresolved page offset${missing === 1 ? "" : "s"}`;
+    const recovery = result.resumedAfterRateLimit ? "Recovered Eightfold listings after rate limiting"
+      : result.resumed ? "Resumed Eightfold listings from saved pages"
+      : "Eightfold listings were only partially fetched";
+    const archival = result.resumed ? ". Archival deferred until a fresh complete crawl" : "";
+    const sitemap = recoveryFailureSummary ? `. Sitemap recovery failures: ${recoveryFailureSummary}` : "";
     return createScraperError(
       "network_error",
-      `Eightfold listings were only partially fetched (${fetchedCount} of ${result.advertisedCount} advertised positions; ${result.missingOffsets.length} page offset${result.missingOffsets.length === 1 ? "" : "s"} unresolved${result.resumed ? "; resumed saved pages; archival requires a fresh complete crawl" : ""}${recoveryFailureSummary ? `; sitemap recovery failures: ${recoveryFailureSummary}` : ""}).`
+      `${recovery} (${coverage})${archival}${sitemap}.`
     );
   }
 

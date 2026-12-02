@@ -28,10 +28,18 @@ describe("durable Eightfold recovery", () => {
     const source = "https://nvidia.eightfold.ai/careers?location=India";
     const first = new EightfoldScraper(http, browser, { retries: 0, requestDelayMs: 0 }, undefined,
       new DrizzleScrapeFetchStateStore(database));
-    expect(await first.scrape(source, options)).toMatchObject({ outcome: "error", error: { code: "rate_limited" } });
+    expect(await first.scrape(source, options)).toMatchObject({
+      outcome: "error",
+      error: { code: "rate_limited", message: expect.stringContaining("listing offset 20, source Retry-After: 60s") },
+    });
     const second = new EightfoldScraper(http, browser, { retries: 0, requestDelayMs: 0 }, undefined,
       new DrizzleScrapeFetchStateStore(sqlite.connect(path).database));
-    expect(await second.scrape(source, options)).toMatchObject({ outcome: "partial", listingCompleteness: "partial", totalListings: 30 });
+    expect(await second.scrape(source, options)).toMatchObject({
+      outcome: "partial", listingCompleteness: "partial", totalListings: 30,
+      issues: [expect.objectContaining({
+        message: "Recovered Eightfold listings after rate limiting (30 of 30 advertised positions, 0 unresolved page offsets). Archival deferred until a fresh complete crawl.",
+      })],
+    });
     expect(offsets).toEqual([0, 10, 20, 0, 20]);
   });
 });

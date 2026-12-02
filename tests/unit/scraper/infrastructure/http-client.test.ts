@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { FetchHttpClient, HttpError } from "@/lib/scraper/infrastructure/http-client";
+import { FetchHttpClient, HttpError, describeSourceRetryAfter } from "@/lib/scraper/infrastructure/http-client";
 import { createScrapeMetrics, withScrapeMetrics } from "@/lib/scraper/infrastructure/metrics";
 
 describe("FetchHttpClient", () => {
@@ -64,6 +64,20 @@ describe("FetchHttpClient", () => {
     await expect(restarted.get("https://example.com/other-page")).rejects.toMatchObject({ status: 429, retryAfterMs: 120_000 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each([[null, "missing"], ["15", "15s"]])(
+    "keeps the source Retry-After %s separate from the enforced cooldown",
+    async (source, expected) => {
+      const state = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };
+      const headers = source === null ? undefined : { "retry-after": source };
+      const transport = vi.fn(async () => new Response("limited", { status: 429, headers }));
+      const client = new FetchHttpClient({ jitterRatio: 0 }, state);
+      const response = await client.fetch("https://example.com/jobs", { transport });
+      expect(response.headers.get("retry-after")).toBe("60");
+      expect(describeSourceRetryAfter(response)).toBe(expected);
+      expect(transport).toHaveBeenCalledOnce();
+    }
+  );
 
   it("does not retry or persist cooldowns for browser challenges", async () => {
     const state = { get: vi.fn(), set: vi.fn(), delete: vi.fn() };

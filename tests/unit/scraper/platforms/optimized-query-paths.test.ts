@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { IBrowserClient } from "@/lib/scraper/infrastructure/browser-client";
-import type { IHttpClient } from "@/lib/scraper/infrastructure/http-client";
+import { HttpError, type IHttpClient } from "@/lib/scraper/infrastructure/http-client";
 import { EightfoldScraper } from "@/lib/scraper/platforms/eightfold";
 import { LeverScraper } from "@/lib/scraper/platforms/lever";
 import { OracleScraper } from "@/lib/scraper/platforms/oracle";
@@ -136,6 +136,28 @@ describe("optimized ATS query paths", () => {
       .scrape("https://acme.eightfold.ai/careers", skipDetails);
     expect(result).toMatchObject({ outcome: "error", error: { code: "rate_limited", retryAfterMs: 120_000 } });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports the throttled page while keeping a longer host cooldown from its parallel batch", async () => {
+    const fetch = vi.fn(async (url: string) => {
+      const offset = Number(new URL(url).searchParams.get("start"));
+      if (offset === 10) {
+        throw new HttpError(429, "Host rate limit cooldown is active", url, new Headers({ "retry-after": "120" }));
+      }
+      if (offset === 20) return new Response("limited", { status: 429, headers: { "retry-after": "30" } });
+      return Response.json({ status: 200, data: { count: 30, positions: Array.from({ length: 10 }, (_, id) => ({ id, name: "Engineer", locations: ["India"] })) } });
+    });
+    const result = await new EightfoldScraper(createHttpClientStub({ fetch }), browser, { parallelListFetches: 2 })
+      .scrape("https://acme.eightfold.ai/careers", skipDetails);
+    expect(result).toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        retryAfterMs: 120_000,
+        message: expect.stringContaining("listing offset 20, source Retry-After: 30s"),
+      },
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("does not expand an empty Oracle first page into a one-record pagination sweep", async () => {

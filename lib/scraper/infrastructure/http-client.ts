@@ -39,6 +39,21 @@ export interface IHttpClient {
   runWithSignal?<T>(signal: AbortSignal, callback: () => Promise<T>): Promise<T>;
 }
 
+// Keep the provider directive separate from the effective delay sent to the queue.
+const sourceRetryAfter = new WeakMap<Response, string | null>();
+
+export function describeSourceRetryAfter(response: Response): string {
+  const saved = sourceRetryAfter.get(response);
+  const value = saved === undefined ? response.headers.get("retry-after") : saved;
+  if (value === null) return "missing";
+  if (/^\d+(?:\.\d+)?$/.test(value)) {
+    const seconds = Number(value);
+    return Number.isFinite(seconds) ? `${seconds}s` : "invalid";
+  }
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toUTCString() : "invalid";
+}
+
 const DEFAULT_HTTP_CONFIG: HttpClientConfig = {
   timeout: 30000,
   retries: 3,
@@ -298,11 +313,13 @@ export class FetchHttpClient implements IHttpClient {
           const key = `cooldown:${parseScrapeHost(currentUrl)}`;
           const previous = this.state.get(key) as { strikes?: number } | undefined;
           const strikes = Math.min(5, (previous?.strikes ?? 0) + 1);
-          const delay = Math.max(this.parseRetryAfter(response.headers.get("retry-after")) ?? 0,
+          const originalRetryAfter = response.headers.get("retry-after");
+          const delay = Math.max(this.parseRetryAfter(originalRetryAfter) ?? 0,
             60_000 * 2 ** (strikes - 1) * (1 + Math.random() * this.defaultConfig.jitterRatio));
           const until = Date.now() + delay;
           this.state.set(key, { until, strikes }, new Date(until + 24 * 60 * 60 * 1000));
           const buffered = await this.bufferResponse(response, currentUrl);
+          sourceRetryAfter.set(buffered, originalRetryAfter);
           buffered.headers.set("retry-after", String(Math.ceil(delay / 1000)));
           return buffered;
         }

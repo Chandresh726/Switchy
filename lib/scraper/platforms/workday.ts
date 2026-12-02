@@ -498,7 +498,8 @@ export class WorkdayScraper extends AbstractBrowserScraper<WorkdayConfig> {
       const parsedItems = parseExternalItems(
         WorkdayJobListItemSchema,
         envelope.jobPostings,
-        "Workday job list items"
+        "Workday job list items",
+        { includeInvalidFieldTypes: true }
       );
       return {
         total: envelope.total,
@@ -765,7 +766,7 @@ export class WorkdayScraper extends AbstractBrowserScraper<WorkdayConfig> {
         : "";
     const invalidSuffix =
       result.invalidCount > 0
-        ? `; ${result.invalidCount} malformed listing${result.invalidCount === 1 ? " was" : "s were"} discarded; invalid fields: ${result.invalidFields.join(", ")}`
+        ? `; ${result.invalidCount} malformed listing${result.invalidCount === 1 ? " was" : "s were"} discarded; invalid fields by page: ${result.invalidPageDetails.join("; ")}`
         : "";
     return createScraperError(
       "network_error",

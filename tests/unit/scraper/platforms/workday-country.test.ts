@@ -111,7 +111,7 @@ describe("Workday country discovery and coverage", () => {
       .scrape(url, options);
     expect(result).toMatchObject({ outcome: "partial", totalListings: 1, advertisedTotal: 2, listingCompleteness: "partial" });
     if (result.outcome === "error") throw new Error(result.error.message);
-    expect(result.issues?.[0].message).toMatch(/title, externalPath/);
+    expect(result.issues?.[0].message).toContain("offset 0 (title (missing), externalPath (missing))");
   });
 
   it("always exposes the advertised total for tolerated duplicate listings without detail downloads", async () => {

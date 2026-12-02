@@ -141,6 +141,11 @@ export async function crawlWorkdayListings({ source, request, state, initialPage
   }
   const jobs = [...jobsById.values()];
   const invalidCount = [...pages.values()].reduce((sum, page) => sum + page.invalidCount, 0);
+  const invalidPageDetails = [...pages.entries()]
+    .filter(([, page]) => page.invalidCount > 0)
+    .sort(([left], [right]) => left - right)
+    .slice(0, 3)
+    .map(([offset, page]) => `offset ${offset} (${page.invalidFields.join(", ")})`);
   const unidentifiedCount = jobs.filter((job) => !getId(job)).length;
   const { isComplete: countsComplete } = resolveListingCompleteness(jobs.length, total);
   // A checkpoint mixes snapshots. Keep archival disabled until a fresh complete sweep.
@@ -151,7 +156,7 @@ export async function crawlWorkdayListings({ source, request, state, initialPage
     jobs, isComplete, advertisedCount: total,
     missingOffsets: [...missingOffsets].sort((a, b) => a - b),
     unidentifiedCount, invalidCount,
-    invalidFields: [...new Set([...pages.values()].flatMap((page) => page.invalidFields))].slice(0, 3),
+    invalidPageDetails,
     diagnostics: [...new Set(diagnostics)].slice(0, 3), resumed,
   };
 }

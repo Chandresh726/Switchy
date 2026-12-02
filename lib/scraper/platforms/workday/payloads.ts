@@ -29,7 +29,7 @@ export type WorkdayListFetchResult = {
   missingOffsets: number[];
   unidentifiedCount: number;
   invalidCount: number;
-  invalidFields: string[];
+  invalidPageDetails: string[];
   diagnostics: string[];
   resumed: boolean;
   scopeKey?: string;

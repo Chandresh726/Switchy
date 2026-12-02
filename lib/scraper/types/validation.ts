@@ -49,21 +49,27 @@ export interface ParsedExternalItems<T> {
 export function parseExternalItems<T>(
   schema: z.ZodType<T>,
   payload: unknown[],
-  source: string
+  source: string,
+  { includeInvalidFieldTypes = false }: { includeInvalidFieldTypes?: boolean } = {}
 ): ParsedExternalItems<T> {
   const items: T[] = [];
   let invalidCount = 0;
   const invalidFields = new Set<string>();
 
   for (const item of payload) {
-    const parsed = schema.safeParse(item);
+    const parsed = schema.safeParse(item, { reportInput: includeInvalidFieldTypes });
     if (parsed.success) {
       items.push(parsed.data);
     } else {
       invalidCount++;
       for (const issue of parsed.error.issues) {
-        // Record field names only, never payload values or validation messages.
-        if (invalidFields.size < 3) invalidFields.add(issue.path.join(".") || "root");
+        if (invalidFields.size >= 3) break;
+        const field = issue.path.join(".") || "root";
+        // Only record the value's shape, never the value itself.
+        const input = issue.input;
+        const type = input === undefined ? "missing" : input === null ? "null"
+          : Array.isArray(input) ? "array" : typeof input;
+        invalidFields.add(includeInvalidFieldTypes ? `${field} (${type})` : field);
       }
     }
   }
