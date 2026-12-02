@@ -46,7 +46,7 @@ describe("JobCard match actions", () => {
     }));
     render(
       <QueryClientProvider client={queryClient}>
-        <JobCard job={{
+        <JobCard currentTime={Date.now()} job={{
           id: 42,
           title: "Synthetic Engineer",
           url: "https://example.test/jobs/42",
@@ -61,6 +61,8 @@ describe("JobCard match actions", () => {
           matchScore: null,
           postedDate: null,
           discoveredAt: new Date().toISOString(),
+          listingUpdatedAt: null,
+          viewedAt: null,
           company: { id: 7, name: "Example", logoUrl: null, platform: "custom" },
         }} />
       </QueryClientProvider>

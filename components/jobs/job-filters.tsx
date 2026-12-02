@@ -19,7 +19,8 @@ export interface JobFilters {
   matchBands: string;
   department: string;
   locationSearch: string;
-  sortBy: "matchScore" | "discoveredAt" | "postedDate" | "companyName" | "title";
+  recentlyUpdated: boolean;
+  sortBy: "activityAt" | "matchScore" | "discoveredAt" | "postedDate" | "companyName" | "title";
   sortOrder: "asc" | "desc";
 }
 
@@ -63,8 +64,9 @@ const SCORE_OPTIONS = [
 ];
 
 const SORT_OPTIONS: Array<{ value: JobFilters["sortBy"]; label: string }> = [
-  { value: "matchScore", label: "Compatibility" },
+  { value: "activityAt", label: "Recent Activity" },
   { value: "discoveredAt", label: "Date Added" },
+  { value: "matchScore", label: "Compatibility" },
   { value: "postedDate", label: "Date Posted" },
   { value: "companyName", label: "Company" },
   { value: "title", label: "Job Title" },
@@ -376,7 +378,7 @@ export function JobFilters({
     return chips;
   }, [filters, companies, onFiltersChange, companyIds]);
 
-  const hasActiveFilters = activeFilters.length > 0;
+  const hasActiveFilters = activeFilters.length > 0 || filters.recentlyUpdated;
 
   const clearAllFilters = () => {
     onFiltersChange({
@@ -390,6 +392,7 @@ export function JobFilters({
       matchBands: "",
       department: "",
       locationSearch: "",
+      recentlyUpdated: false,
       sortBy: filters.sortBy,
       sortOrder: filters.sortOrder,
     });
@@ -506,6 +509,13 @@ export function JobFilters({
             </option>
           ))}
         </select>
+
+        <TogglePill
+          selected={filters.recentlyUpdated}
+          onClick={() => onFiltersChange({ ...filters, recentlyUpdated: !filters.recentlyUpdated })}
+        >
+          Updated in the last 7 days
+        </TogglePill>
 
         {/* Spacer */}
         <div className="flex-1" />

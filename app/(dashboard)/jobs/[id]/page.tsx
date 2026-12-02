@@ -206,6 +206,16 @@ export default function JobDetailPage() {
                   Posted {formatDate(job.postedDate)}
                 </span>
               )}
+              {job.discoveredAt && (
+                <time dateTime={job.discoveredAt}>
+                  Added {formatDate(job.discoveredAt)}
+                </time>
+              )}
+              {job.listingUpdatedAt && (
+                <time dateTime={job.listingUpdatedAt}>
+                  Listing updated {formatDate(job.listingUpdatedAt)}
+                </time>
+              )}
             </div>
           </div>
 

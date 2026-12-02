@@ -15,6 +15,7 @@ import {
   settings,
   type Job,
 } from "@/lib/db/schema";
+import { normalizeJobLocations } from "@/lib/jobs/locations";
 
 import type {
   IScraperRepository,
@@ -266,7 +267,12 @@ export class DrizzleScraperRepository implements IScraperRepository {
           });
         }
 
-        const contentChanged = fingerprint !== previousFingerprint || job.url !== existingJob.url ||
+        const fingerprintChanged = fingerprint !== previousFingerprint;
+        const locationsChanged = job.locations !== undefined &&
+          JSON.stringify(normalizeJobLocations(existingJob.location, existingJob.sourceLocations).sort()) !==
+          JSON.stringify(normalizeJobLocations(mergedJob.location, job.locations).sort());
+        const listingChanged = fingerprintChanged || locationsChanged;
+        const contentChanged = listingChanged || job.url !== existingJob.url ||
           (job.postedDate !== undefined && job.postedDate.getTime() !== existingJob.postedDate?.getTime()) ||
           (job.sourceUpdatedAt !== undefined && job.sourceUpdatedAt.getTime() !== existingJob.sourceUpdatedAt?.getTime()) ||
           (job.descriptionFormat !== undefined && job.descriptionFormat !== existingJob.descriptionFormat) ||
@@ -290,13 +296,14 @@ export class DrizzleScraperRepository implements IScraperRepository {
             sourceLocations: job.locations,
             descriptionQuality: job.description?.trim() ? job.descriptionQuality ?? "full" : undefined,
             detailsFetchedAt: detailsFetchedAt ?? (job.description?.trim() && job.descriptionQuality !== "teaser" ? writeStartedAt : undefined),
+            listingUpdatedAt: listingChanged ? writeStartedAt : undefined,
             updatedAt: contentChanged ? writeStartedAt : undefined,
           })
           .where(and(eq(jobs.id, existingJobId), eq(jobs.companyId, input.companyId)))
           .returning({ id: jobs.id })
           .all().length;
         if (contentChanged) jobsUpdated += affected;
-        if (fingerprint !== previousFingerprint && mergedJob.description?.trim() && job.descriptionQuality !== "teaser" &&
+        if (fingerprintChanged && mergedJob.description?.trim() && job.descriptionQuality !== "teaser" &&
             (["new", "viewed", "interested", "rejected"].includes(existingJob.status) || jobIdsToReopen.includes(existingJobId))) {
           updatedMatchableIds.add(existingJobId);
         }

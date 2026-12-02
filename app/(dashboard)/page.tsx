@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Briefcase,
@@ -19,13 +18,16 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { NewJobBadge } from "@/components/jobs/new-job-badge";
+import { UpdatedJobBadge } from "@/components/jobs/updated-job-badge";
 import { MatchBadge } from "@/components/jobs/match-badge";
 import { Button } from "@/components/ui/button";
 import { ApiErrorState } from "@/components/ui/api-error-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isNewJob } from "@/lib/jobs/is-new-job";
 import { formatJobLocation } from "@/lib/jobs/locations";
-import { formatRelativeTime } from "@/lib/utils/format";
+import { isRecentListingUpdate } from "@/lib/jobs/recency";
+import { useCurrentTime } from "@/lib/hooks/use-current-time";
+import { formatDateTime, formatRelativeTime } from "@/lib/utils/format";
 import { getSessionStatusConfig } from "@/lib/utils/status-config";
 import { getProfile } from "@/lib/api/clients/profile";
 import { APIClientError } from "@/lib/api/errors";
@@ -90,22 +92,24 @@ function StatCard({
 /* eslint-disable @next/next/no-img-element */
 function JobRow({
   job,
-  type = "default",
   currentTime,
-  showNewTag = false,
+  showActivity = false,
 }: {
   job: JobSummary;
-  type?: "default" | "applied";
   currentTime: number;
-  showNewTag?: boolean;
+  showActivity?: boolean;
 }) {
   const location = formatJobLocation(job.location, job.sourceLocations);
-  const shouldShowNewTag = showNewTag && isNewJob({
+  const listingUpdatedAt = showActivity ? job.listingUpdatedAt : null;
+  const shouldShowUpdatedTag = isRecentListingUpdate(listingUpdatedAt, currentTime);
+  const shouldShowNewTag = !shouldShowUpdatedTag && isNewJob({
     discoveredAt: job.discoveredAt,
     viewedAt: job.viewedAt,
     status: job.status,
     currentTime,
   });
+  const displayedDate = listingUpdatedAt ?? job.discoveredAt;
+  const datePrefix = listingUpdatedAt && !shouldShowUpdatedTag ? "Updated " : "";
   return (
     <Link
       href={`/jobs/${job.id}`}
@@ -129,6 +133,7 @@ function JobRow({
               {job.title}
             </h3>
             {shouldShowNewTag && <NewJobBadge />}
+            {shouldShowUpdatedTag && <UpdatedJobBadge />}
           </div>
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground mt-0.5">
             <span>{job.company.name}</span>
@@ -147,11 +152,11 @@ function JobRow({
           <MatchBadge score={job.matchScore} size="sm" />
         )}
         <span className="text-[10px] text-muted-foreground font-medium">
-          {type === "applied" && job.appliedAt
-            ? `Applied ${formatRelativeTime(new Date(job.appliedAt))}`
-            : job.discoveredAt
-              ? formatRelativeTime(new Date(job.discoveredAt))
-              : "Date unavailable"}
+          {displayedDate ? (
+            <time dateTime={displayedDate} title={formatDateTime(new Date(displayedDate))}>
+              {datePrefix}{formatRelativeTime(new Date(displayedDate))}
+            </time>
+          ) : "Date unavailable"}
         </span>
       </div>
     </Link>
@@ -160,8 +165,6 @@ function JobRow({
 
 
 export default function DashboardPage() {
-  const [currentTime] = useState(() => Date.now());
-
   const profileQuery = useQuery({
     queryKey: queryKeys.profile.detail(),
     queryFn: async () => {
@@ -172,7 +175,10 @@ export default function DashboardPage() {
   const dashboardQuery = useQuery({
     queryKey: [...queryKeys.stats.all, "dashboard"],
     queryFn: ({ signal }) => getDashboard(signal),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
+  const currentTime = useCurrentTime(dashboardQuery.dataUpdatedAt);
   const section = <T,>(key: string, data: T | null | undefined) => {
     const error = dashboardQuery.data?.errors[key];
     return { data, isLoading: dashboardQuery.isLoading, isError: dashboardQuery.isError || Boolean(error),
@@ -378,7 +384,7 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* New Jobs */}
+          {/* Recent Jobs */}
           <div className="rounded-xl border border-border bg-card p-4">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
@@ -386,11 +392,11 @@ export default function DashboardPage() {
                   <Clock className="h-4 w-4 text-blue-500" />
                 </div>
                 <div>
-                  <h2 className="text-base font-medium text-foreground">Recently Found</h2>
-                  <p className="text-xs text-muted-foreground">Latest jobs from your companies</p>
+                  <h2 className="text-base font-medium text-foreground">Recent Jobs</h2>
+                  <p className="text-xs text-muted-foreground">New and updated listings</p>
                 </div>
               </div>
-              <Link href="/jobs?sortBy=discoveredAt&sortOrder=desc">
+              <Link href="/jobs?sortBy=activityAt&sortOrder=desc">
                 <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-foreground h-8">
                   View All
                 </Button>
@@ -401,17 +407,17 @@ export default function DashboardPage() {
               {recentJobsQuery.isError ? (
                 <ApiErrorState
                   error={recentJobsQuery.error}
-                  fallbackMessage="Recently found jobs could not be loaded."
+                  fallbackMessage="Recent jobs could not be loaded."
                   onRetry={() => void recentJobsQuery.refetch()}
                 />
               ) : recentJobs.length > 0 ? (
                 recentJobs.map((job) => (
-                  <JobRow key={job.id} job={job} currentTime={currentTime} />
+                  <JobRow key={job.id} job={job} currentTime={currentTime} showActivity />
                 ))
               ) : (
                 <div className="flex flex-col items-center justify-center py-8 text-center border border-dashed border-border rounded-lg">
                   <Briefcase className="h-8 w-8 text-muted-foreground mb-2" />
-                  <p className="text-sm text-muted-foreground">No new jobs found recently</p>
+                  <p className="text-sm text-muted-foreground">No recent jobs</p>
                 </div>
               )}
             </div>
@@ -445,7 +451,7 @@ export default function DashboardPage() {
                 />
               ) : highMatchJobs.length > 0 ? (
                 highMatchJobs.map((job) => (
-                  <JobRow key={job.id} job={job} currentTime={currentTime} showNewTag />
+                  <JobRow key={job.id} job={job} currentTime={currentTime} />
                 ))
               ) : (
                 <div className="flex flex-col items-center justify-center py-8 text-center border border-dashed border-border rounded-lg">

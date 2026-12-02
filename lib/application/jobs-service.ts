@@ -41,6 +41,7 @@ import {
   notificationJobAlerts,
   scrapingLogs,
 } from "@/lib/db/schema";
+import { RECENT_JOB_WINDOW_MS } from "@/lib/jobs/recency";
 import { JOB_STATUSES } from "@/lib/jobs/status";
 import type { JobStatus } from "@/lib/jobs/status";
 import { getLocalDataMaintenanceService } from "@/lib/scraper/maintenance";
@@ -57,7 +58,7 @@ const JOB_SUMMARY_SELECTION = {
     url: jobs.url, location: jobs.location, sourceLocations: jobs.sourceLocations, locationType: jobs.locationType,
     salary: jobs.salary, department: jobs.department, employmentType: jobs.employmentType,
     seniorityLevel: jobs.seniorityLevel, status: jobs.status, postedDate: jobs.postedDate,
-    discoveredAt: jobs.discoveredAt, updatedAt: jobs.updatedAt, archivedAt: jobs.archivedAt,
+    discoveredAt: jobs.discoveredAt, listingUpdatedAt: jobs.listingUpdatedAt, updatedAt: jobs.updatedAt, archivedAt: jobs.archivedAt,
     archiveSource: jobs.archiveSource, viewedAt: jobs.viewedAt, appliedAt: jobs.appliedAt,
   },
   company: { id: companies.id, name: companies.name, logoUrl: companies.logoUrl, platform: companies.platform },
@@ -91,6 +92,10 @@ function baseConditions(query: JobsQuery) {
   ));
   if (query.discoveredSince) conditions.push(gte(jobs.discoveredAt, query.discoveredSince));
   if (query.updatedSince) conditions.push(gte(jobs.updatedAt, query.updatedSince));
+  if (query.recentlyUpdated === "true") {
+    const now = Date.now();
+    conditions.push(gte(jobs.listingUpdatedAt, new Date(now - RECENT_JOB_WINDOW_MS)), lte(jobs.listingUpdatedAt, new Date(now)));
+  }
   if (query.viewedSince) conditions.push(gte(jobs.viewedAt, query.viewedSince));
   if (query.appliedSince) conditions.push(gte(jobs.appliedAt, query.appliedSince));
   return conditions;
@@ -101,6 +106,7 @@ function orderByFor(query: JobsQuery, scoreExpression: typeof matchResults.score
   switch (query.sortBy) {
     case "postedDate": return [sql`CASE WHEN ${jobs.postedDate} IS NULL THEN 1 ELSE 0 END`, direction(jobs.postedDate), desc(jobs.id)] as const;
     case "discoveredAt": return [direction(jobs.discoveredAt), desc(jobs.id)] as const;
+    case "activityAt": return [sql`${direction(jobs.activityAt)} nulls last`, desc(jobs.id)] as const;
     case "updatedAt": return [sql`CASE WHEN ${jobs.updatedAt} IS NULL THEN 1 ELSE 0 END`, direction(jobs.updatedAt), desc(jobs.id)] as const;
     case "viewedAt": return [sql`CASE WHEN ${jobs.viewedAt} IS NULL THEN 1 ELSE 0 END`, direction(jobs.viewedAt), desc(jobs.id)] as const;
     case "appliedAt": return [sql`CASE WHEN ${jobs.appliedAt} IS NULL THEN 1 ELSE 0 END`, direction(jobs.appliedAt), desc(jobs.id)] as const;

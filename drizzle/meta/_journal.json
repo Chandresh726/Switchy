@@ -351,6 +351,13 @@
       "when": 1795933693756,
       "tag": "0049_adorable_tattoo",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1796195892066,
+      "tag": "0050_safe_nocturne",
+      "breakpoints": true
     }
   ]
 }

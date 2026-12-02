@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Briefcase } from "lucide-react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -85,6 +86,7 @@ const listJob = {
   status: "viewed" as const,
   postedDate: "2026-07-16T00:00:00.000Z",
   discoveredAt: "2026-07-16T00:00:00.000Z",
+  listingUpdatedAt: null,
   updatedAt: "2026-07-16T00:00:00.000Z",
   archivedAt: null,
   archiveSource: null,
@@ -151,7 +153,7 @@ describe("job data consumers", () => {
     mocks.getDashboard.mockImplementation(async () => {
       const entries = await Promise.allSettled([
         mocks.getStats(), mocks.getJobs({ matchBands: ["high", "good"] }),
-        mocks.getJobs({ sortBy: "discoveredAt" }), mocks.getJobs({ status: "applied" }),
+        mocks.getJobs({ sortBy: "activityAt" }), mocks.getJobs({ status: "applied" }),
       ]);
       const errors: Record<string, unknown> = {};
       const keys = ["stats", "highMatches", "recentJobs", "appliedJobs"];
@@ -197,12 +199,17 @@ describe("job data consumers", () => {
       if (params.matchBands) {
         return { jobs: [{ ...listJob, id: 43, title: "Top Match Engineer" }], totalCount: 1, hasMore: false };
       }
-      return { jobs: [listJob], totalCount: 1, hasMore: false };
+      const listingUpdatedAt = new Date(Date.now() - 3_600_000).toISOString();
+      return { jobs: [{ ...listJob, listingUpdatedAt }], totalCount: 1, hasMore: false };
     });
 
     renderWithClient(<DashboardPage />);
 
     expect(await screen.findByText("Canonical Backend Engineer")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Recent Jobs" })).toBeTruthy();
+    expect(screen.getByText("Updated")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "View All" }).some((link) =>
+      link.getAttribute("href") === "/jobs?sortBy=activityAt&sortOrder=desc")).toBe(true);
     expect(screen.getByText("Top Match Engineer")).toBeTruthy();
     expect(screen.getByText("Recently Applied Engineer")).toBeTruthy();
   });
@@ -225,7 +232,7 @@ describe("job data consumers", () => {
 
     expect(await screen.findByText("Recently found jobs are unavailable")).toBeTruthy();
     expect(screen.getByText("Request ID: req-dashboard-jobs")).toBeTruthy();
-    expect(screen.queryByText("No new jobs found recently")).toBeNull();
+    expect(screen.queryByText("No recent jobs")).toBeNull();
     expect(screen.getByText("No high-match jobs found yet")).toBeTruthy();
   });
 
@@ -242,7 +249,7 @@ describe("job data consumers", () => {
     expect(await screen.findByText("Canonical Backend Engineer")).toBeTruthy();
     expect(screen.getByText("1-1 of 1")).toBeTruthy();
     expect(mocks.getJobs).toHaveBeenCalledWith(expect.objectContaining({
-      sortBy: "discoveredAt",
+      sortBy: "activityAt",
       sortOrder: "desc",
     }), expect.any(AbortSignal));
   });
@@ -258,9 +265,12 @@ describe("job data consumers", () => {
     }), expect.any(AbortSignal)));
   });
 
-  it("migrates the previous compatibility default to date added", async () => {
+  it.each([
+    { sortBy: "matchScore" },
+    { version: 2, sortBy: "discoveredAt" },
+  ])("migrates the previous default to Recent Activity", async (previousFilters) => {
     localStorage.setItem("switchy-job-filters", JSON.stringify({
-      sortBy: "matchScore",
+      ...previousFilters,
       sortOrder: "desc",
     }));
     mocks.getJobs.mockResolvedValue({ jobs: [listJob], totalCount: 1, hasMore: false });
@@ -269,9 +279,39 @@ describe("job data consumers", () => {
 
     expect(await screen.findByText("Canonical Backend Engineer")).toBeTruthy();
     expect(mocks.getJobs).toHaveBeenCalledWith(expect.objectContaining({
-      sortBy: "discoveredAt",
+      sortBy: "activityAt",
       sortOrder: "desc",
     }), expect.any(AbortSignal));
+  });
+
+  it("filters recent listing updates and retains Date Added as a sort option", async () => {
+    const listingUpdatedAt = new Date(Date.now() - 3_600_000).toISOString();
+    const expiredUpdate = new Date(Date.now() - 8 * 86_400_000).toISOString();
+    mocks.getJobs.mockImplementation(async (params: { recentlyUpdated?: string }) => ({
+      jobs: params.recentlyUpdated === "true"
+        ? [{ ...listJob, listingUpdatedAt }]
+        : [{ ...listJob, listingUpdatedAt }, { ...listJob, id: 43, title: "Earlier update", listingUpdatedAt: expiredUpdate }],
+      totalCount: params.recentlyUpdated === "true" ? 1 : 2,
+      hasMore: false,
+    }));
+
+    renderWithClient(<JobList />);
+    const user = userEvent.setup();
+    expect(await screen.findByText("Earlier update")).toBeTruthy();
+    expect(screen.getAllByText("Updated")).toHaveLength(1);
+
+    const filter = screen.getByRole("button", { name: "Updated in the last 7 days" });
+    await user.click(filter);
+    expect(filter.getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(mocks.getJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ recentlyUpdated: "true", sortBy: "activityAt" }), expect.any(AbortSignal)
+    ));
+    await waitFor(() => expect(screen.queryByText("Earlier update")).toBeNull());
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Sort jobs by" }), "discoveredAt");
+    await waitFor(() => expect(mocks.getJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ recentlyUpdated: "true", sortBy: "discoveredAt" }), expect.any(AbortSignal)
+    ));
   });
 
   it("stores and renders the job-detail resource directly", async () => {

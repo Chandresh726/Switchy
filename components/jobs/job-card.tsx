@@ -11,7 +11,10 @@ import { MatchBadge } from "./match-badge";
 import { ApplyButton } from "./apply-button";
 import { useQueuedJobMatch } from "@/lib/hooks/use-queued-job-match";
 import type { JobStatus } from "@/lib/jobs/status";
+import { isNewJob } from "@/lib/jobs/is-new-job";
 import { formatJobLocation } from "@/lib/jobs/locations";
+import { isRecentListingUpdate } from "@/lib/jobs/recency";
+import { formatDateTime } from "@/lib/utils/format";
 import { cacheOwnership } from "@/lib/query-keys";
 import { getApiErrorMessage } from "@/lib/api/error-presentation";
 import {
@@ -24,6 +27,9 @@ import {
   Star,
   DollarSign,
 } from "lucide-react";
+
+import { NewJobBadge } from "./new-job-badge";
+import { UpdatedJobBadge } from "./updated-job-badge";
 
 interface JobCardProps {
   job: Pick<
@@ -42,8 +48,11 @@ interface JobCardProps {
     | "matchScore"
     | "postedDate"
     | "discoveredAt"
+    | "listingUpdatedAt"
+    | "viewedAt"
     | "company"
   >;
+  currentTime: number;
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -71,7 +80,7 @@ const SENIORITY_LABELS: Record<string, string> = {
   executive: "Executive",
 };
 
-export function JobCard({ job }: JobCardProps) {
+export function JobCard({ job, currentTime }: JobCardProps) {
   const queryClient = useQueryClient();
   const location = formatJobLocation(job.location, job.sourceLocations);
   const {
@@ -79,6 +88,8 @@ export function JobCard({ job }: JobCardProps) {
     isMatching,
   } = useQueuedJobMatch({ jobId: job.id });
   const isReadOnlyPostingAction = job.status === "applied" || job.status === "archived";
+  const showUpdated = isRecentListingUpdate(job.listingUpdatedAt, currentTime);
+  const showNew = !showUpdated && isNewJob({ ...job, currentTime });
 
   const updateStatusMutation = useMutation({
     mutationFn: async (newStatus: JobStatus) => {
@@ -101,27 +112,31 @@ export function JobCard({ job }: JobCardProps) {
     <article className="group block rounded-lg border border-border bg-card/70 p-3 transition-all hover:border-border">
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
+        <div className="flex min-w-0 items-start gap-3">
           {/* Company Logo */}
           {job.company.logoUrl ? (
             /* eslint-disable-next-line @next/next/no-img-element */
             <img
               src={job.company.logoUrl}
               alt={job.company.name}
-              className="h-9 w-9 rounded bg-muted object-contain p-1"
+              className="h-9 w-9 shrink-0 rounded bg-muted object-contain p-1"
             />
           ) : (
-            <div className="flex h-9 w-9 items-center justify-center rounded bg-muted text-base font-medium text-muted-foreground">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-muted text-base font-medium text-muted-foreground">
               {job.company.name.charAt(0).toUpperCase()}
             </div>
           )}
 
           <div className="min-w-0 flex-1">
-            <h3 className="font-medium text-foreground truncate">
-              <Link href={`/jobs/${job.id}`} className="hover:underline">
-                {job.title}
-              </Link>
-            </h3>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <h3 className="truncate font-medium text-foreground">
+                <Link href={`/jobs/${job.id}`} className="hover:underline">
+                  {job.title}
+                </Link>
+              </h3>
+              {showUpdated && <UpdatedJobBadge />}
+              {showNew && <NewJobBadge />}
+            </div>
             <p className="flex items-center gap-1 text-sm text-muted-foreground">
               <Building2 className="h-3.5 w-3.5 shrink-0" />
               {job.company.name}
@@ -177,6 +192,11 @@ export function JobCard({ job }: JobCardProps) {
             <Calendar className="h-3.5 w-3.5" />
             {formatDate(job.postedDate)}
           </span>
+        )}
+        {job.listingUpdatedAt && (
+          <time dateTime={job.listingUpdatedAt} title={formatDateTime(new Date(job.listingUpdatedAt))}>
+            Listing updated {formatDate(job.listingUpdatedAt)}
+          </time>
         )}
       </div>
 

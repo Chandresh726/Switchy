@@ -11,7 +11,7 @@ export async function getDashboard(requestContext: ApiRequestContext) {
   const [stats, highMatches, recentJobs, appliedJobs] = await Promise.allSettled([
     getDashboardStats(7, new Date(), context),
     listJobs(jobsQuerySchema.parse({ ...preview, matchBands: ["high", "good"], excludeStatus: ["applied", "archived"], sortBy: "matchScore" }), context),
-    listJobs(jobsQuerySchema.parse({ ...preview, excludeStatus: ["applied", "archived"], sortBy: "discoveredAt" }), context),
+    listJobs(jobsQuerySchema.parse({ ...preview, excludeStatus: ["applied", "archived"], sortBy: "activityAt" }), context),
     listJobs(jobsQuerySchema.parse({ ...preview, status: "applied", sortBy: "discoveredAt", limit: 5 }), context),
   ]);
   const errors: Record<string, { error: string; code: string; requestId: string }> = {};

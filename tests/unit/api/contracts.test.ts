@@ -191,6 +191,7 @@ describe("shared API contracts", () => {
       status: "new",
       postedDate: null,
       discoveredAt: null,
+      listingUpdatedAt: null,
       updatedAt: null,
       archivedAt: null,
       archiveSource: null,

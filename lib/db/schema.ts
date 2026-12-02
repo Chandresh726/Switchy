@@ -136,6 +136,9 @@ export const jobs = sqliteTable("jobs", {
   descriptionQuality: text("description_quality").$type<"full" | "teaser">(),
   sourceLocations: text("source_locations", { mode: "json" }).$type<string[]>(),
   discoveredAt: integer("discovered_at", { mode: "timestamp" }).$defaultFn(() => new Date()),
+  listingUpdatedAt: integer("listing_updated_at", { mode: "timestamp" }),
+  activityAt: integer("activity_at", { mode: "timestamp" })
+    .generatedAlwaysAs(sql`coalesce(listing_updated_at, discovered_at)`, { mode: "virtual" }),
   updatedAt: integer("updated_at", { mode: "timestamp" }).$defaultFn(() => new Date()),
   archivedAt: integer("archived_at", { mode: "timestamp" }),
   archiveSource: text("archive_source"), // "manual" | "scraper" | "stale"
@@ -149,6 +152,8 @@ export const jobs = sqliteTable("jobs", {
   staleArchiveIdx: index("jobs_stale_archive_idx").on(table.status, table.postedDate, table.discoveredAt),
   companyDiscoveredIdIdx: index("jobs_company_discovered_id_idx").on(table.companyId, table.discoveredAt, table.id),
   discoveredIdIdx: index("jobs_discovered_id_idx").on(table.discoveredAt, table.id),
+  activityIdIdx: index("jobs_activity_id_idx").on(table.activityAt, table.id),
+  listingUpdatedAtIdx: index("jobs_listing_updated_at_idx").on(table.listingUpdatedAt),
   aiFingerprintIdx: index("jobs_ai_fingerprint_idx").on(table.aiFingerprint),
   companyExternalIdUnique: unique("jobs_company_external_id_unique").on(table.companyId, table.externalId),
   companyUrlUnique: unique("jobs_company_url_unique").on(table.companyId, table.url),

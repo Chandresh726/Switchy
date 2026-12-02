@@ -13,11 +13,12 @@ import { getCompanies } from "@/lib/api/clients/companies";
 import { getJobStatusCounts, getJobs, type JobsQueryInput } from "@/lib/api/clients/jobs";
 import type { Company } from "@/lib/api/contracts/companies";
 import type { JobSummary, JobsResponse } from "@/lib/api/contracts/jobs";
+import { useCurrentTime } from "@/lib/hooks/use-current-time";
 import { JOB_STATUSES, type JobStatus } from "@/lib/jobs/status";
 import { queryKeys } from "@/lib/query-keys";
 
 const STORAGE_KEY = "switchy-job-filters";
-const STORAGE_VERSION = 2;
+const STORAGE_VERSION = 3;
 
 const defaultFilters: Filters = {
   search: "",
@@ -30,7 +31,8 @@ const defaultFilters: Filters = {
   matchBands: "",
   department: "",
   locationSearch: "",
-  sortBy: "discoveredAt",
+  recentlyUpdated: false,
+  sortBy: "activityAt",
   sortOrder: "desc",
 };
 
@@ -41,7 +43,9 @@ function loadFiltersFromStorage(): Filters {
     if (saved) {
       const parsed = JSON.parse(saved) as Partial<Filters> & { version?: number };
       const { version, ...storedFilters } = parsed;
-      if (version !== STORAGE_VERSION && storedFilters.sortBy === "matchScore") {
+      const oldCompatibilityDefault = (version ?? 0) < 2 && storedFilters.sortBy === "matchScore";
+      const oldDateAddedDefault = (version ?? 0) < 3 && storedFilters.sortBy === "discoveredAt" && storedFilters.sortOrder !== "asc";
+      if (oldCompatibilityDefault || oldDateAddedDefault) {
         storedFilters.sortBy = defaultFilters.sortBy;
       }
       return { ...defaultFilters, ...storedFilters };
@@ -101,7 +105,8 @@ function parseFiltersFromSearchParams(searchParams: URLSearchParams): Partial<Fi
   if (matchBands) filters.matchBands = matchBands;
   if (department) filters.department = department;
   if (locationSearch) filters.locationSearch = locationSearch;
-  if (sortBy === "matchScore" || sortBy === "discoveredAt" || sortBy === "postedDate" || sortBy === "companyName" || sortBy === "title") {
+  if (searchParams.get("recentlyUpdated") === "true") filters.recentlyUpdated = true;
+  if (sortBy === "activityAt" || sortBy === "matchScore" || sortBy === "discoveredAt" || sortBy === "postedDate" || sortBy === "companyName" || sortBy === "title") {
     filters.sortBy = sortBy;
   }
   if (sortOrder === "asc" || sortOrder === "desc") filters.sortOrder = sortOrder;
@@ -131,6 +136,7 @@ function buildQueryString(filters: Filters, tab: TabType, scrapeSessionId?: stri
   if (filters.matchBands) params.set("matchBands", filters.matchBands);
   if (filters.department) params.set("department", filters.department);
   if (filters.locationSearch) params.set("locationSearch", filters.locationSearch);
+  if (filters.recentlyUpdated) params.set("recentlyUpdated", "true");
   if (filters.sortBy && filters.sortBy !== defaultFilters.sortBy) {
     params.set("sortBy", filters.sortBy);
   }
@@ -307,6 +313,7 @@ export function JobList() {
         : undefined,
       department: debouncedDepartment || undefined,
       locationSearch: debouncedLocationSearch || undefined,
+      recentlyUpdated: filters.recentlyUpdated ? "true" : undefined,
       sortBy: filters.sortBy,
       sortOrder: filters.sortOrder,
       limit: pageSize,
@@ -326,6 +333,7 @@ export function JobList() {
     filters.matchBands,
     debouncedDepartment,
     debouncedLocationSearch,
+    filters.recentlyUpdated,
     filters.sortBy,
     filters.sortOrder,
     pageSize,
@@ -333,12 +341,15 @@ export function JobList() {
   ]);
 
   // Fetch jobs
-  const { data, error, isError, isLoading, isFetching, refetch } = useQuery<JobsResponse>({
+  const { data, dataUpdatedAt, error, isError, isLoading, isFetching, refetch } = useQuery<JobsResponse>({
     queryKey: queryKeys.jobs.list(queryParams),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
     queryFn: async ({ signal }) => {
       return getJobs(queryParams, signal);
     },
   });
+  const currentTime = useCurrentTime(dataUpdatedAt);
 
   const countsQuery = useQuery({
     queryKey: queryKeys.jobs.counts(),
@@ -500,7 +511,9 @@ export function JobList() {
           <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border py-12">
             <Briefcase className="h-12 w-12 text-muted-foreground" />
             <h3 className="mt-4 text-lg font-medium text-foreground">
-              {activeTab === "applied"
+              {filters.recentlyUpdated
+                ? "No matching jobs updated in the last 7 days"
+                : activeTab === "applied"
                 ? "No applied jobs yet"
                 : activeTab === "archived"
                 ? "No archived jobs"
@@ -509,7 +522,9 @@ export function JobList() {
                 : "No jobs found"}
             </h3>
             <p className="mt-1 text-sm text-muted-foreground">
-              {activeTab === "applied"
+              {filters.recentlyUpdated
+                ? "Try adjusting your filters"
+                : activeTab === "applied"
                 ? "Jobs you apply to will appear here"
                 : activeTab === "archived"
                 ? "Closed jobs archived by scraper or manually archived jobs will appear here"
@@ -526,6 +541,7 @@ export function JobList() {
               <JobCard
                 key={job.id}
                 job={job}
+                currentTime={currentTime}
               />
             ))}
 

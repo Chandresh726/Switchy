@@ -795,17 +795,26 @@ describe("DrizzleScraperRepository atomic persistence", () => {
     const first = await repository.persistScrapeResult({ ...base,
       jobsToInsert: [{ ...job, status: "interested" }], existingJobUpdates: [] });
     const id = first.insertedJobIds[0];
+    const getStoredJob = () => database.select().from(jobs).where(eq(jobs.id, id)).get();
+    const discoveredAt = getStoredJob()?.discoveredAt;
     const second = await repository.persistScrapeResult({ ...base, jobsToInsert: [],
       existingJobUpdates: [{ existingJobId: id, job }] });
     expect(second).toMatchObject({ jobsUpdated: 0, matchableJobIds: [], matchOutboxId: null });
+    expect(getStoredJob()?.listingUpdatedAt).toBeNull();
     const third = await repository.persistScrapeResult({ ...base, jobsToInsert: [],
       existingJobUpdates: [{ existingJobId: id, job: { ...job, description: undefined, salary: "200 GBP" } }] });
     expect(third).toMatchObject({ jobsUpdated: 1, matchableJobIds: [id] });
-    expect(database.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({
+    expect(getStoredJob()).toMatchObject({
       status: "interested", salary: "200 GBP", description: "Build systems", lastSeenAt: expect.any(Date),
-      detailsFetchedAt: expect.any(Date), descriptionQuality: "full",
+      detailsFetchedAt: expect.any(Date), descriptionQuality: "full", discoveredAt, listingUpdatedAt: expect.any(Date),
     });
     expect(database.select().from(aiWorkItems).all()).toHaveLength(2);
+
+    const earlierUpdate = new Date("2026-01-01T00:00:00Z");
+    database.update(jobs).set({ listingUpdatedAt: earlierUpdate }).where(eq(jobs.id, id)).run();
+    await repository.persistScrapeResult({ ...base, jobsToInsert: [],
+      existingJobUpdates: [{ existingJobId: id, job: { ...job, salary: "200 GBP", sourceUpdatedAt: new Date() } }] });
+    expect(getStoredJob()?.listingUpdatedAt).toEqual(earlierUpdate);
   });
 
 });

@@ -44,12 +44,14 @@ export const jobsQuerySchema = z
     locationSearch: z.string().trim().min(1).max(120).optional(),
     discoveredSince: isoDateInputSchema.optional(),
     updatedSince: isoDateInputSchema.optional(),
+    recentlyUpdated: z.enum(["true", "false"]).optional(),
     viewedSince: isoDateInputSchema.optional(),
     appliedSince: isoDateInputSchema.optional(),
     sortBy: z
       .enum([
         "matchScore",
         "discoveredAt",
+        "activityAt",
         "postedDate",
         "updatedAt",
         "viewedAt",
@@ -105,6 +107,7 @@ const jobSummarySchema = z.object({
   status: jobStatusSchema,
   postedDate: nullableIsoDateSchema,
   discoveredAt: nullableIsoDateSchema,
+  listingUpdatedAt: nullableIsoDateSchema,
   updatedAt: nullableIsoDateSchema,
   archivedAt: nullableIsoDateSchema,
   archiveSource: z.string().nullable(),

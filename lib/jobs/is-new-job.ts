@@ -1,4 +1,4 @@
-const NEW_JOB_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+import { RECENT_JOB_WINDOW_MS } from "./recency";
 
 export function isNewJob({
   discoveredAt,
@@ -20,5 +20,5 @@ export function isNewJob({
     return false;
   }
 
-  return currentTime - discoveredTime <= NEW_JOB_WINDOW_MS;
+  return currentTime - discoveredTime <= RECENT_JOB_WINDOW_MS;
 }

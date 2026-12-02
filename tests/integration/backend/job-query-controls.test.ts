@@ -74,6 +74,39 @@ describe("job query date controls", () => {
     }
   });
 
+  it("orders discovery and listing changes together and filters recent listing updates only", async () => {
+    const { database } = harness.createDatabase();
+    mockJobDependencies(database);
+    const company = database.insert(companies).values({
+      name: "Recent listings",
+      careersUrl: "https://example.com/recent",
+    }).returning().get();
+    const now = Date.now();
+    const daysAgo = (days: number) => new Date(now - days * 86_400_000);
+    const [viewed] = database.insert(jobs).values([
+      { companyId: company.id, title: "Opened recently", url: "https://example.com/opened", discoveredAt: daysAgo(20) },
+      { companyId: company.id, title: "Older update", url: "https://example.com/old-update", discoveredAt: daysAgo(30), listingUpdatedAt: daysAgo(8) },
+      { companyId: company.id, title: "New listing", url: "https://example.com/new", discoveredAt: daysAgo(2) },
+      { companyId: company.id, title: "Updated listing", url: "https://example.com/update", discoveredAt: daysAgo(30), listingUpdatedAt: daysAgo(1) },
+    ]).returning().all();
+    const { updateJob } = await import("@/lib/application/jobs-service");
+    await updateJob(viewed.id, { status: "viewed" });
+    const { GET } = await import("@/app/api/jobs/route");
+    const fetchJobs = async (query: string) => {
+      const response = await GET(new NextRequest(`http://localhost/api/jobs?${query}`));
+      return jobsResponseSchema.parse(await response.json());
+    };
+
+    const activity = await fetchJobs("sortBy=activityAt");
+    expect(activity.jobs.map((job) => job.title)).toEqual(["Updated listing", "New listing", "Older update", "Opened recently"]);
+    expect(activity.jobs.at(-1)?.listingUpdatedAt).toBeNull();
+    const filtered = await fetchJobs("sortBy=activityAt&recentlyUpdated=true");
+    expect(filtered.totalCount).toBe(1);
+    expect(filtered.jobs[0]).toMatchObject({ title: "Updated listing", discoveredAt: expect.any(String), listingUpdatedAt: expect.any(String) });
+    const added = await fetchJobs("sortBy=discoveredAt&limit=1");
+    expect(added.jobs[0]?.title).toBe("New listing");
+  });
+
   it.each([
     ["discoveredSince", "not-a-date"],
     ["updatedSince", "2026-07-18"],
