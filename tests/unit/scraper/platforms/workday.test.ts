@@ -74,7 +74,12 @@ describe("WorkdayScraper", () => {
       .mockResolvedValueOnce(Response.json(detail("REQ-1")));
     vi.stubGlobal("fetch", fetchMock);
     const evaluate = vi.fn(async (fn, args) => fn(args));
-    const page = { goto: vi.fn(async () => null), evaluate } as unknown as Page;
+    const page = {
+      goto: vi.fn(async () => null),
+      url: () => "https://acme.wd5.myworkdayjobs.com/Acme",
+      waitForTimeout: vi.fn(async () => undefined),
+      evaluate,
+    } as unknown as Page;
     const browser = browserClient();
     vi.mocked(browser.withBrowser).mockImplementation(async (callback) => callback(page));
     const result = await new WorkdayScraper(new FetchHttpClient({}, state), browser,
@@ -88,8 +93,124 @@ describe("WorkdayScraper", () => {
     } else {
       expect(result).toMatchObject({ outcome: "success", listingCompleteness: "complete" });
       expect(result.jobs).toHaveLength(1);
-      expect(evaluate).toHaveBeenCalledTimes(2);
+      // Page inspection evaluates without arguments; API traffic passes args.
+      expect(evaluate.mock.calls.filter(([, args]) => args !== undefined)).toHaveLength(2);
     }
+  });
+
+  it("reports an off-host Workday redirect without attempting in-page requests", async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("challenge", {
+        status: 429, headers: { "cf-mitigated": "challenge" },
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    const evaluate = vi.fn();
+    const page = {
+      goto: vi.fn(async () => null),
+      url: () => "https://community.workday.com/maintenance-page?d=3&s=1&e=1&o=",
+      waitForTimeout: vi.fn(async () => undefined),
+      evaluate,
+    } as unknown as Page;
+    const browser = browserClient();
+    vi.mocked(browser.withBrowser).mockImplementation(async (callback) => callback(page));
+
+    const result = await new WorkdayScraper(new FetchHttpClient(), browser, { listDelayMs: 0 })
+      .scrape("https://browserstack.wd3.myworkdayjobs.com/External");
+
+    expect(result).toMatchObject({
+      outcome: "error",
+      error: { code: "board_not_found", retryable: false },
+    });
+    if (result.outcome !== "error") throw new Error("Expected an error result");
+    expect(result.error.message).toContain("community.workday.com");
+    expect(result.error.message).toContain("retired or temporarily unavailable");
+    expect(browser.withBrowser).toHaveBeenCalledTimes(1);
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps scraping when a challenged page still serves the API", async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("challenge", {
+        status: 429, headers: { "cf-mitigated": "challenge" },
+      }))
+      .mockResolvedValueOnce(Response.json({ total: 1, jobPostings: [listing(1)] }))
+      .mockResolvedValueOnce(Response.json(detail("REQ-1")));
+    vi.stubGlobal("fetch", fetchMock);
+    const evaluate = vi.fn(async (fn, args) => args === undefined
+      ? { challenge: true, maintenance: false }
+      : fn(args));
+    const page = {
+      goto: vi.fn(async () => null),
+      url: () => "https://acme.wd5.myworkdayjobs.com/Acme",
+      waitForTimeout: vi.fn(async () => undefined),
+      evaluate,
+    } as unknown as Page;
+    const browser = browserClient();
+    vi.mocked(browser.withBrowser).mockImplementation(async (callback) => callback(page));
+
+    const result = await new WorkdayScraper(new FetchHttpClient(), browser, { listDelayMs: 0 })
+      .scrape("https://acme.wd5.myworkdayjobs.com/Acme");
+
+    expect(result).toMatchObject({ outcome: "success", listingCompleteness: "complete" });
+    expect(result.jobs).toHaveLength(1);
+    // The challenge page waited before the successful API request ran.
+    expect(page.waitForTimeout).toHaveBeenCalled();
+    expect(evaluate.mock.calls.filter(([, args]) => args !== undefined)).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("classifies an in-page transport failure as a browser challenge", async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("challenge", {
+        status: 429, headers: { "cf-mitigated": "challenge" },
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    const evaluate = vi.fn(async (_fn, args) => {
+      if (args === undefined) return { challenge: false, maintenance: false };
+      throw new Error("page.evaluate: TypeError: Failed to fetch");
+    });
+    const page = {
+      goto: vi.fn(async () => null),
+      url: () => "https://acme.wd5.myworkdayjobs.com/Acme",
+      waitForTimeout: vi.fn(async () => undefined),
+      evaluate,
+    } as unknown as Page;
+    const browser = browserClient();
+    vi.mocked(browser.withBrowser).mockImplementation(async (callback) => callback(page));
+
+    const result = await new WorkdayScraper(new FetchHttpClient(), browser, { listDelayMs: 0 })
+      .scrape("https://acme.wd5.myworkdayjobs.com/Acme");
+
+    expect(result).toMatchObject({
+      outcome: "error",
+      error: { code: "browser_challenge", retryable: false },
+    });
+    if (result.outcome !== "error") throw new Error("Expected an error result");
+    expect(result.error.message).toContain("blocked before reaching the API");
+    expect(result.error.message).toContain("Failed to fetch");
+  });
+
+  it("treats an HTML maintenance response as a non-retryable source error", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      "<!DOCTYPE html><html><head><title>Workday is currently unavailable.</title></head></html>",
+      { status: 200, headers: { "content-type": "text/html" } }
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+    const browser = browserClient();
+
+    const result = await new WorkdayScraper(new FetchHttpClient(), browser, { listDelayMs: 0 })
+      .scrape("https://acme.wd5.myworkdayjobs.com/Acme");
+
+    expect(result).toMatchObject({
+      outcome: "error",
+      error: { code: "parse_error", retryable: false },
+    });
+    if (result.outcome !== "error") throw new Error("Expected an error result");
+    expect(result.error.message).toContain("returned an HTML page");
+    expect(browser.withBrowser).not.toHaveBeenCalled();
+    // One request, no HTTP-client or browser-recovery retries.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("defers actual detail throttling instead of accepting empty descriptions", async () => {
@@ -135,7 +256,12 @@ describe("WorkdayScraper", () => {
       return Response.json({ total: 40, jobPostings: Array.from({ length: 20 }, (_, i) => listing(offset + i + 1)) });
     });
     vi.stubGlobal("fetch", fetchMock);
-    const page = { goto: vi.fn(async () => null), evaluate: vi.fn(async (fn, args) => fn(args)) } as unknown as Page;
+    const page = {
+      goto: vi.fn(async () => null),
+      url: () => "https://acme.wd5.myworkdayjobs.com/Acme",
+      waitForTimeout: vi.fn(async () => undefined),
+      evaluate: vi.fn(async (fn, args) => fn(args)),
+    } as unknown as Page;
     const browser = browserClient();
     vi.mocked(browser.withBrowser).mockImplementation(async (callback) => callback(page));
     const result = await new WorkdayScraper(new FetchHttpClient({}, state), browser,

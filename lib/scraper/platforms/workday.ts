@@ -47,7 +47,10 @@ import {
   type WorkdayCountryPlan,
 } from "./workday/country-filter";
 import { crawlWorkdayListings } from "./workday/listing-crawler";
-import { WorkdayListError } from "./workday/listing-error";
+import {
+  WorkdayBrowserTransportError,
+  WorkdayListError,
+} from "./workday/listing-error";
 import {
   WorkdayJobDetailResponseSchema, WorkdayJobListEnvelopeSchema, WorkdayJobListItemSchema,
   type WorkdayJobDetailResponse, type WorkdayJobListItem, type WorkdayJobListResponse,
@@ -108,20 +111,104 @@ export class WorkdayScraper extends AbstractBrowserScraper<WorkdayConfig> {
             const response = await page.goto(source.toString(), {
               waitUntil: "domcontentloaded", timeout: this.config.timeout,
             });
-            if (response && (await response.allHeaders())["cf-mitigated"] === "challenge") {
-              // Give the site's own browser checks a bounded opportunity to settle.
-              await page.waitForTimeout(3_000);
-            }
+            const blocked = await this.settleBrowserRecoveryPage(page, response, source);
+            if (blocked) return blocked;
             return this.scrapeAttempt(url, options, page);
           });
         } catch (browserError) {
           throwIfScrapeAborted(browserError);
+          if (browserError instanceof WorkdayBrowserTransportError) {
+            return this.failure("browser_challenge", browserError.message);
+          }
           return this.failure("browser_challenge",
             "Workday browser recovery could not complete after a browser challenge. Retry in a future run.");
         }
       }
     } finally {
       release();
+    }
+  }
+
+  /**
+   * Validates the page the recovery browser landed on before in-page API
+   * requests are attempted. A retired board or a Workday maintenance redirect
+   * leaves the original origin, and an unresolved Cloudflare challenge blocks
+   * fetch through CSP/CORS. Both would otherwise surface as an opaque
+   * `TypeError: Failed to fetch`.
+   */
+  private async settleBrowserRecoveryPage(
+    page: Page,
+    response: Awaited<ReturnType<Page["goto"]>>,
+    source: URL
+  ): Promise<ScraperErrorResult | null> {
+    const offHostFailure = (): ScraperErrorResult | null => {
+      const finalUrl = this.readPageUrl(page, source);
+      if (finalUrl.origin === source.origin) return null;
+      return this.failure("board_not_found",
+        `Workday board redirected off-site to ${finalUrl.origin}${finalUrl.pathname}. The board may be retired or temporarily unavailable.`);
+    };
+
+    const redirected = offHostFailure();
+    if (redirected) return redirected;
+
+    let headerChallenge = false;
+    if (response) {
+      try {
+        headerChallenge = (await response.allHeaders())["cf-mitigated"] === "challenge";
+      } catch {
+        headerChallenge = false;
+      }
+    }
+    let gate = await this.inspectRecoveryPage(page);
+    if (headerChallenge && !gate.challenge) gate = { ...gate, challenge: true };
+    // A challenge document does not always block the Workday API: some boards
+    // challenge the page while still serving CXS. Give the browser check a
+    // bounded chance to settle, then let the in-page request decide. Success
+    // keeps the board; CSP, CORS, redirect, and 429 responses are classified
+    // by the transport or HTTP layer instead of an opaque failure.
+    for (let waited = 0; waited < 5_000 && gate.challenge; waited += 1_000) {
+      await page.waitForTimeout(1_000);
+      gate = await this.inspectRecoveryPage(page);
+    }
+
+    const redirectAfterSettle = offHostFailure();
+    if (redirectAfterSettle) return redirectAfterSettle;
+    if (gate.maintenance) {
+      return this.failure("board_not_found",
+        "Workday reports this board is currently unavailable. Retry in a future run.");
+    }
+    return null;
+  }
+
+  private readPageUrl(page: Page, fallback: URL): URL {
+    try {
+      return new URL(page.url());
+    } catch {
+      return fallback;
+    }
+  }
+
+  private async inspectRecoveryPage(
+    page: Page
+  ): Promise<{ challenge: boolean; maintenance: boolean }> {
+    try {
+      return await page.evaluate(() => {
+        if (typeof document === "undefined") {
+          return { challenge: false, maintenance: false };
+        }
+        const title = document.title ?? "";
+        const text = document.body?.innerText ?? "";
+        const haystack = `${title}\n${text}`;
+        return {
+          challenge: /just a moment|attention required|verify you are human|enable javascript and cookies to continue/i.test(haystack) ||
+            Boolean(document.querySelector(
+              "#challenge-running, #challenge-stage, #cf-challenge-running, script[src*='challenge-platform']"
+            )),
+          maintenance: /workday is currently unavailable|maintenance page/i.test(haystack),
+        };
+      });
+    } catch {
+      return { challenge: false, maintenance: false };
     }
   }
 
@@ -320,12 +407,22 @@ export class WorkdayScraper extends AbstractBrowserScraper<WorkdayConfig> {
     if (cause instanceof BrowserSessionBootstrapError) {
       return this.failure("browser_error", error.describe());
     }
+    if (cause instanceof WorkdayBrowserTransportError) {
+      return this.failure("browser_challenge", error.describe());
+    }
     if (cause instanceof HttpError) {
       if (cause.isBrowserChallenge) throw cause;
       return createFailureForHttpStatus(cause.status, error.describe(), cause.retryAfterMs);
     }
     if (cause instanceof ScraperPayloadError) {
       return this.failure("parse_error", error.describe());
+    }
+    // A maintenance or replacement page served as HTML fails JSON parsing.
+    // Treat it as a source problem rather than a retryable network error.
+    if (cause instanceof SyntaxError ||
+      /unexpected token '<'|not valid json|<!doctype html/i.test(error.message)) {
+      return this.failure("parse_error",
+        `${error.describe()} The source returned an HTML page instead of Workday API JSON. The board may be under maintenance or no longer hosted by Workday.`);
     }
     return this.failure("network_error", error.describe());
   }
@@ -405,16 +502,49 @@ export class WorkdayScraper extends AbstractBrowserScraper<WorkdayConfig> {
     const transport: HttpRequestOptions["transport"] = page ? async (url, init) => {
       const headers = new Headers(init.headers);
       for (const name of ["cookie", "origin", "referer", "user-agent"]) headers.delete(name);
-      const response = await page.evaluate(async ({ url, method, headers, body, timeout }) => {
-        const result = await fetch(url, {
-          method, headers, body, credentials: "same-origin", redirect: "error",
-          signal: AbortSignal.timeout(timeout),
-        });
-        return { status: result.status, statusText: result.statusText,
-          headers: Array.from(result.headers.entries()), body: await result.text() };
-      }, { url, method: init.method, headers: Array.from(headers.entries()),
-        body: typeof init.body === "string" ? init.body : undefined, timeout: this.config.timeout });
-      return new Response(response.body || null, response);
+      let result: {
+        status: number;
+        statusText: string;
+        headers: [string, string][];
+        body: string;
+        url: string;
+      };
+      try {
+        result = await page.evaluate(async ({ url, method, headers, body, timeout }) => {
+          // Follow redirects inside the page so the final URL can be inspected
+          // below; `redirect: "error"` would surface as an opaque fetch failure.
+          const response = await fetch(url, {
+            method, headers, body, credentials: "same-origin", redirect: "follow",
+            signal: AbortSignal.timeout(timeout),
+          });
+          return { status: response.status, statusText: response.statusText,
+            headers: Array.from(response.headers.entries()), body: await response.text(),
+            url: response.url };
+        }, { url, method: init.method, headers: Array.from(headers.entries()),
+          body: typeof init.body === "string" ? init.body : undefined, timeout: this.config.timeout });
+      } catch (error) {
+        throw new WorkdayBrowserTransportError(
+          url,
+          `Workday browser request to ${url} was blocked before reaching the API${error instanceof Error && error.message ? ` (${error.message})` : ""}. The board may still be behind a browser challenge.`
+        );
+      }
+      let finalUrl: URL | null = null;
+      try {
+        finalUrl = result.url ? new URL(result.url) : null;
+      } catch {
+        finalUrl = null;
+      }
+      if (finalUrl && finalUrl.origin !== new URL(url).origin) {
+        throw new WorkdayBrowserTransportError(
+          url,
+          `Workday browser request redirected off-site to ${finalUrl.toString()}. The board may be retired or temporarily unavailable.`
+        );
+      }
+      return new Response(result.body || null, {
+        status: result.status,
+        statusText: result.statusText,
+        headers: result.headers,
+      });
     } : undefined;
 
     return {
