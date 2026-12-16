@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
   normalizeResumeData,
   ResumeDataSchema,
+  ResumeValidationWarningsSchema,
 } from "@/lib/ai/resume/schema";
 
 describe("resume normalization", () => {
@@ -122,5 +126,22 @@ describe("resume normalization", () => {
     const second = normalizeResumeData(input).warnings;
     expect(first).toHaveLength(1_000);
     expect(second).toEqual(first);
+  });
+
+  it("normalizes committed raw fixture data to the expected validation output", () => {
+    const raw = JSON.parse(readFileSync(join(
+      process.cwd(),
+      "tests/fixtures/ai/resume/raw-normalization.json"
+    ), "utf8")) as unknown;
+    const expectedFixture = JSON.parse(readFileSync(join(
+      process.cwd(),
+      "tests/fixtures/ai/resume/expected-validation.json"
+    ), "utf8")) as { parsedData: unknown; warnings: unknown };
+    const expected = {
+      parsedData: ResumeDataSchema.parse(expectedFixture.parsedData),
+      warnings: ResumeValidationWarningsSchema.parse(expectedFixture.warnings),
+    };
+
+    expect(normalizeResumeData(ResumeDataSchema.parse(raw))).toEqual(expected);
   });
 });

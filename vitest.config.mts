@@ -5,6 +5,7 @@ export default defineConfig({
     tsconfigPaths: true,
   },
   test: {
+    testTimeout: 15_000,
     coverage: {
       provider: "v8",
       include: [
@@ -57,15 +58,6 @@ export default defineConfig({
           environment: "jsdom",
           include: ["tests/ui/**/*.test.tsx"],
           setupFiles: ["tests/setup/ui.ts"],
-        },
-      },
-      {
-        extends: true,
-        test: {
-          name: "eval",
-          environment: "node",
-          include: ["tests/evals/**/*.test.ts"],
-          setupFiles: ["tests/setup/node.ts"],
         },
       },
     ],

@@ -51,7 +51,9 @@ describe("resume file storage", () => {
     expect(staged.finalPath).toMatch(/^resumes\/[a-f0-9-]+\.pdf$/u);
     expect(staged.stagingPath).toBe(`${staged.finalPath.replace("resumes/", "resumes/.staging/")}.tmp`);
     expect(await readFile(resolveUploadPath(staged.stagingPath), "utf8")).toBe("resume contents");
-    expect((await stat(resolveUploadPath(staged.stagingPath))).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect((await stat(resolveUploadPath(staged.stagingPath))).mode & 0o777).toBe(0o600);
+    }
     expect(storage.listResumeStagingFiles()).toEqual([
       expect.objectContaining({ path: staged.stagingPath }),
     ]);
@@ -60,7 +62,9 @@ describe("resume file storage", () => {
     expect(storage.resumeFileExists(staged.stagingPath)).toBe(false);
     expect(storage.resumeFileExists(staged.finalPath)).toBe(true);
     expect(storage.getResumeFilePath(staged.finalPath)).toBe(resolveUploadPath(staged.finalPath));
-    expect((await stat(resolveUploadPath(staged.finalPath))).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect((await stat(resolveUploadPath(staged.finalPath))).mode & 0o777).toBe(0o600);
+    }
 
     storage.deleteResumeFile(staged.finalPath);
     storage.deleteResumeFile(staged.finalPath);

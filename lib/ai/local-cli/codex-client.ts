@@ -1,7 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 
 import { AIError } from "@/lib/ai/shared/errors";
+
+import { spawnLocalCLI } from "./spawn";
 
 type NotificationListener = (params: Record<string, unknown>) => void;
 
@@ -120,7 +122,7 @@ export class CodexAppServerClient {
   }
 
   private async startInternal(): Promise<void> {
-    const child = spawn(this.executable, [
+    const child = spawnLocalCLI(this.executable, [
       "app-server",
       "--listen",
       "stdio://",
@@ -167,7 +169,6 @@ export class CodexAppServerClient {
       "--config",
       'shell_environment_policy.inherit="none"',
     ], {
-      shell: false,
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.process = child;

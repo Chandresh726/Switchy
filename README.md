@@ -151,7 +151,6 @@ existing Settings System Info card.
 | `pnpm audit:prod` | Check shipped dependencies for known vulnerabilities |
 | `pnpm verify` | Run lint, typecheck, tests, production audit, and production build |
 | `pnpm verify:all` | Run root verification plus landing app verification |
-| `pnpm ai:eval` | Run deterministic AI matching, writing, and resume evaluations |
 | `pnpm db:generate` | Generate Drizzle migrations from schema changes |
 | `pnpm db:migrate` | Apply Drizzle migrations |
 | `pnpm db:studio` | Open Drizzle Studio |

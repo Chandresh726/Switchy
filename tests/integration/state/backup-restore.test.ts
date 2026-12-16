@@ -136,8 +136,10 @@ describe("verified local state backup and restore", () => {
     expect(statSync(join(statePaths.uploadsDirectory, "resumes", "empty")).isDirectory()).toBe(true);
     expect(readFileSync(join(statePaths.stateDirectory, "dev", "preserved.txt"), "utf8"))
       .toBe("development");
-    expect(statSync(statePaths.stateDirectory).mode & 0o777).toBe(0o700);
-    expect(statSync(statePaths.databasePath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(statePaths.stateDirectory).mode & 0o777).toBe(0o700);
+      expect(statSync(statePaths.databasePath).mode & 0o777).toBe(0o600);
+    }
     expect(restored.rollbackSnapshotDirectory).not.toBeNull();
     const rollback = await verifyStateSnapshot(restored.rollbackSnapshotDirectory!);
     expect(readDatabaseValue(join(rollback.snapshotDirectory, "switchy.db"))).toBe("after");
@@ -173,7 +175,9 @@ describe("verified local state backup and restore", () => {
     const result = await restoreState({ statePaths: targetPaths, snapshotDirectory, replace: true });
     expect(result.rollbackSnapshotDirectory).toBeNull();
     expect(readDatabaseValue(targetPaths.databasePath)).toBe("snapshot");
-    expect(statSync(targetPaths.stateDirectory).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") {
+      expect(statSync(targetPaths.stateDirectory).mode & 0o777).toBe(0o700);
+    }
   });
 
   it("rejects a tampered artifact checksum", async () => {
@@ -322,10 +326,18 @@ describe("verified local state backup and restore", () => {
     await expect(verifyStateSnapshot(snapshotDirectory)).rejects.toThrow("manifest is invalid");
 
     const linkedStatePaths = createState(join(root, "linked"), "linked");
-    symlinkSync(
-      join(linkedStatePaths.uploadsDirectory, "resumes", "resume.txt"),
-      join(linkedStatePaths.uploadsDirectory, "linked-resume.txt")
-    );
+    if (process.platform === "win32") {
+      symlinkSync(
+        join(linkedStatePaths.uploadsDirectory, "resumes"),
+        join(linkedStatePaths.uploadsDirectory, "linked-resumes"),
+        "junction"
+      );
+    } else {
+      symlinkSync(
+        join(linkedStatePaths.uploadsDirectory, "resumes", "resume.txt"),
+        join(linkedStatePaths.uploadsDirectory, "linked-resume.txt")
+      );
+    }
     await expect(
       createStateSnapshot({
         statePaths: linkedStatePaths,
@@ -624,7 +636,11 @@ describe("verified local state backup and restore", () => {
     const { renameSync } = await import("node:fs");
     renameSync(outsideSnapshot, embeddedSnapshot);
     const alias = join(root, "state-alias");
-    symlinkSync(statePaths.stateDirectory, alias);
+    symlinkSync(
+      statePaths.stateDirectory,
+      alias,
+      process.platform === "win32" ? "junction" : undefined
+    );
 
     await expect(
       restoreState({

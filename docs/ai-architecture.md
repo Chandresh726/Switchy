@@ -101,13 +101,13 @@ Both adapters reuse one supervised process while active and shut it down after f
 
 ## Evaluation and maintenance
 
-Run synthetic evaluations with `pnpm ai:eval`. Normal verification uses fake providers and CLIs and never accesses real credentials or quota. Maintainers may run isolated live verification against synthetic data outside the product UI; unconfigured providers must be reported as blocked rather than certified.
+Normal verification uses fake providers and CLIs and never accesses real credentials or quota. Maintainers may run isolated live verification against synthetic data outside the product UI; unconfigured providers must be reported as blocked rather than certified.
 
 When changing a prompt, schema, extractor, or match policy:
 
 1. Increment the corresponding version.
 2. Update synthetic fixtures for success, malformed output, retries, timeouts, and evidence grounding.
-3. Run focused tests, `pnpm ai:eval`, and the full verification suite.
+3. Run focused tests and the full verification suite.
 4. Confirm the intended artifact-freshness impact.
 5. Keep telemetry sanitized and source text out of logs.
 

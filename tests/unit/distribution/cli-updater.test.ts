@@ -61,7 +61,7 @@ describe("Switchy lifecycle", () => {
   it("uses persistent paths and escapes the startup item without a shell", () => {
     const plist = startupPlist(getSwitchyPaths(path.join(root, "a & b's home")));
     expect(plist).toContain("a &amp; b&apos;s home");
-    expect(plist).toContain("app/host/node");
+    expect(plist).toContain(path.join("app", "host", "node"));
     expect(plist).not.toContain("npx");
     expect(plist).not.toContain("/bin/sh");
   });

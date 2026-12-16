@@ -110,7 +110,9 @@ async function acquireExclusiveDirectory(coordinationDirectory: string): Promise
       return exclusiveRestoreLock;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "EEXIST" && code !== "ENOTEMPTY") throw error;
+      if (code !== "EEXIST" && code !== "ENOTEMPTY" && !(code === "EPERM" && existsSync(exclusiveRestoreLock))) {
+        throw error;
+      }
 
       const existingOwner = await readProcessLock(
         path.join(exclusiveRestoreLock, RESTORE_OWNER_FILE)

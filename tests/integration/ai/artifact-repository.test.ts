@@ -1,16 +1,16 @@
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { eq } from "drizzle-orm";
 import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   buildCandidateEvidence,
   buildCandidateFingerprint,
   buildJobEvidenceInput,
   buildJobFingerprint,
+  buildJobFingerprintFromRecord,
 } from "@/lib/ai/artifacts/fingerprints";
 import { createArtifactRepository } from "@/lib/ai/artifacts/repository";
 import { ensureJobFingerprintProjection } from "@/lib/ai/artifacts/job-fingerprint-projection";
@@ -23,11 +23,19 @@ import {
   matchSessions,
 } from "@/lib/db/schema";
 import { migrateLocalDatabase } from "@/lib/db/migrations";
+import { createMigrationsThrough } from "@test/helpers/migrations";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 import { insertJobsWithMatches } from "@test/helpers/match-fixtures";
 import { preCanonicalCompanies } from "@test/helpers/migration-schema";
 
 const harness = createSqliteTestHarness("switchy-artifacts-");
+const temporaryDirectories: string[] = [];
+
+afterEach(() => {
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 const preLinkMatchLogs = sqliteTable("match_logs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   sessionId: text("session_id"),
@@ -49,20 +57,8 @@ const preProjectionJobs = sqliteTable("jobs", {
 });
 
 function createMigrationsFolderThrough(maxIndex: number): string {
-  const source = join(process.cwd(), "drizzle");
-  const destination = mkdtempSync(join(tmpdir(), "switchy-pre-artifacts-"));
-  mkdirSync(join(destination, "meta"), { recursive: true });
-  const journal = JSON.parse(
-    readFileSync(join(source, "meta", "_journal.json"), "utf8")
-  ) as { entries: Array<{ idx: number; tag: string }> };
-  const entries = journal.entries.filter((entry) => entry.idx <= maxIndex);
-  for (const entry of entries) {
-    cpSync(join(source, `${entry.tag}.sql`), join(destination, `${entry.tag}.sql`));
-  }
-  writeFileSync(
-    join(destination, "meta", "_journal.json"),
-    JSON.stringify({ ...journal, entries })
-  );
+  const destination = createMigrationsThrough(maxIndex, "switchy-pre-artifacts-");
+  temporaryDirectories.push(destination);
   return destination;
 }
 
@@ -167,10 +163,6 @@ function insertJob(database: ReturnType<typeof harness.createDatabase>["database
     seniorityLevel: "mid",
     employmentType: "full-time",
     matchScore,
-    matchReasons: matchScore === undefined ? null : '["Strong skill fit"]',
-    matchedSkills: matchScore === undefined ? null : '["TypeScript"]',
-    missingSkills: matchScore === undefined ? null : "[]",
-    recommendations: matchScore === undefined ? null : '["Apply"]',
   })[0];
 }
 
@@ -570,5 +562,35 @@ describe("versioned AI artifact repository", () => {
       jobFingerprint,
       scoringPolicyVersion: "scoring-v1",
     })).rejects.toThrow();
+  });
+
+  it("backfills missing job fingerprints without changing content timestamps", () => {
+    const { database } = harness.createDatabase();
+    const company = database.insert(companies).values({
+      name: "Projection fixture",
+      careersUrl: "https://example.com/careers",
+    }).returning().get();
+    const updatedAt = new Date("2026-07-01T00:00:00.000Z");
+    const job = database.insert(jobs).values({
+      companyId: company.id,
+      title: "Backend Engineer",
+      description: "Build TypeScript services",
+      url: "https://example.com/jobs/backend",
+      locationType: "remote",
+      employmentType: "full-time",
+      updatedAt,
+    }).returning().get();
+
+    expect(ensureJobFingerprintProjection(database)).toEqual({
+      updated: 1,
+      skipped: 0,
+    });
+    const stored = database.select().from(jobs).get();
+    expect(stored?.aiFingerprint).toBe(buildJobFingerprintFromRecord(job));
+    expect(stored?.updatedAt).toEqual(updatedAt);
+    expect(ensureJobFingerprintProjection(database)).toEqual({
+      updated: 0,
+      skipped: 0,
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -43,5 +43,6 @@ describe("Switchy distribution metadata", () => {
     });
     expect(cli.version).toMatch(/^\d+\.\d+\.\d+$/u);
     expect(cli.private).not.toBe(true);
+    expect(existsSync(path.join(process.cwd(), "app/api/upload/route.ts"))).toBe(false);
   });
 });

@@ -13,8 +13,7 @@
         // These executable fixtures are launched through child-process paths in tests.
         "tests/fixtures/ai/fake-codex-cli.mjs",
         "tests/fixtures/ai/fake-opencode-cli.mjs",
-        "tests/fixtures/ai/local-cli-production-flow.mts",
-        "tests/fixtures/ai/register-server-only.mjs"
+        "scripts/switchy-process-title.cjs"
       ]
     }
   }

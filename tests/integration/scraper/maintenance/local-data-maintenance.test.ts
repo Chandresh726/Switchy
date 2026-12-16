@@ -362,10 +362,6 @@ describe("LocalDataMaintenanceService", () => {
         title: "Matched role",
         url: "https://example.com/matched-role",
         matchScore: 94,
-        matchReasons: '["fit"]',
-        matchedSkills: '["typescript"]',
-        missingSkills: "[]",
-        recommendations: '["apply"]',
         updatedAt: contentUpdatedAt,
       })[0];
     database.insert(matchResults).values({

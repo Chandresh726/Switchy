@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { companyOverviewResponseSchema } from "@/lib/api/contracts/companies";
 import { peopleListResponseSchema } from "@/lib/api/contracts/people";
 import { companies, jobs, people } from "@/lib/db/schema";
+import { insertJobsWithMatches } from "@test/helpers/match-fixtures";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 
 const harness = createSqliteTestHarness("switchy-company-people-insights-");
@@ -161,5 +162,48 @@ describe("company and people insights", () => {
     });
     expect(overview.people.find((person) => person.fullName === "Evan Engineer"))
       .toMatchObject({ isRecruiter: false, connectedOn: null, roleTag: null, notes: null });
+  });
+
+  it("returns authoritative top matches beyond the newest 50 display jobs", async () => {
+    const { database } = harness.createDatabase();
+    vi.doMock("@/lib/db", () => ({ db: database }));
+    vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
+      ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
+      getCurrentMatchContext: vi.fn().mockResolvedValue(null),
+    }));
+    const { GET } = await import("@/app/api/companies/[id]/overview/route");
+    const company = database.insert(companies).values({
+      name: "Overview fixture",
+      careersUrl: "https://example.com/careers",
+    }).returning().get();
+    const oldestTopMatch = insertJobsWithMatches(database, {
+      companyId: company.id,
+      title: "Oldest top match",
+      url: "https://example.com/jobs/top",
+      matchScore: 96,
+      discoveredAt: new Date("2020-01-01T00:00:00.000Z"),
+    })[0];
+    insertJobsWithMatches(database, Array.from({ length: 54 }, (_, index) => ({
+      companyId: company.id,
+      title: `Newer role ${index}`,
+      url: `https://example.com/jobs/newer-${index}`,
+      matchScore: index === 0 ? 75 : null,
+      discoveredAt: new Date(`2025-01-${String((index % 28) + 1).padStart(2, "0")}T00:00:00.000Z`),
+    })));
+
+    const response = await GET(
+      new Request(`http://localhost/api/companies/${company.id}/overview`) as NextRequest,
+      { params: Promise.resolve({ id: String(company.id) }) }
+    );
+    const body = await response.json();
+
+    expect(body.jobs).toHaveLength(50);
+    expect(body.jobs.map((job: { id: number }) => job.id)).not.toContain(oldestTopMatch.id);
+    expect(body.topMatches[0]).toMatchObject({
+      id: oldestTopMatch.id,
+      title: "Oldest top match",
+      matchScore: 96,
+    });
+    expect(body.stats.highMatchJobs).toBe(2);
   });
 });

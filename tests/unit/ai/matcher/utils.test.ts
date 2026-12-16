@@ -4,6 +4,7 @@ import {
   calculateTotalExperienceYears,
   htmlToText,
 } from "@/lib/ai/matcher/utils";
+import { isPromotedMatch } from "@/lib/ai/matcher/promotion";
 
 describe("matcher utils", () => {
   it("merges overlapping experience intervals into total years", () => {
@@ -36,5 +37,12 @@ describe("matcher utils", () => {
     expect(text).toContain("Hello World");
     expect(text).toContain("One");
     expect(text).toContain("Two");
+  });
+
+  it("promotes scores of 70 or greater", () => {
+    expect(isPromotedMatch({ matchScore: 90 })).toBe(true);
+    expect(isPromotedMatch({ matchScore: 70 })).toBe(true);
+    expect(isPromotedMatch({ matchScore: 69 })).toBe(false);
+    expect(isPromotedMatch({ matchScore: null })).toBe(false);
   });
 });

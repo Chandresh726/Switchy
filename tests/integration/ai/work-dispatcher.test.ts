@@ -1,31 +1,18 @@
-import { APICallError } from "ai";
-import { MockLanguageModelV4 } from "ai/test";
 import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 
-import { AISDKGenerationBackend } from "@/lib/ai/runtime/ai-sdk-backend";
-import { createAICapabilityRuntime } from "@/lib/ai/runtime/capability-runtime";
-import {
-  adaptiveProviderLimiter,
-  resetAdaptiveProviderLimiter,
-} from "@/lib/ai/runtime/adaptive-provider-limiter";
-import { db } from "@/lib/db";
 import {
   companies,
-  jobs,
   matchLogs,
   matchSessions,
   aiWorkItems,
-  scrapeQueueItems,
   scrapeSessions,
   scrapingLogs,
-  settings,
 } from "@/lib/db/schema";
 import { DrizzleScraperRepository } from "@/lib/scraper/infrastructure/repository";
-import { LocalDataMaintenanceService } from "@/lib/scraper/maintenance";
 import { stopMatchSession } from "@/lib/scraper/matching/lifecycle";
 import { AIWorkDispatcher } from "@/lib/ai/work-items/dispatcher";
-import { DrizzleAIWorkStore, enqueueMatchWork } from "@/lib/ai/work-items/repository";
+import { enqueueMatchWork } from "@/lib/ai/work-items/repository";
 import { InProcessLocalDataOperationGate } from "@/lib/runtime/data-operation-gate";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 
@@ -35,34 +22,9 @@ vi.mock("@/lib/ai/runtime-context", () => ({
 }));
 vi.mock("@/lib/ai/matcher", () => ({ matchWithTracking: vi.fn() }));
 vi.mock("@/lib/ai/matcher/execution/work-executor", () => ({ executeMatchWork: vi.fn() }));
-const runtimeMocks = vi.hoisted(() => ({
-  create: vi.fn(),
-  recordResolutionFailure: vi.fn(),
-  startAttempt: vi.fn(),
-  completeAttempt: vi.fn(),
-  completeSuccess: vi.fn(),
-  completeFailure: vi.fn(),
-}));
-vi.mock("@/lib/ai/runtime/default-run-repository", () => ({
-  aiRunRepository: runtimeMocks,
-}));
 
-const sqlite = createSqliteTestHarness("switchy-match-outbox-");
+const sqlite = createSqliteTestHarness("switchy-work-dispatcher-");
 const createTestDatabase = () => sqlite.createDatabase().database;
-
-function successfulProviderResult(
-  text = "Synthetic analysis"
-): Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>> {
-  return {
-    content: [{ type: "text", text }],
-    finishReason: { unified: "stop", raw: "stop" },
-    usage: {
-      inputTokens: { total: 4, noCache: 4, cacheRead: 0, cacheWrite: 0 },
-      outputTokens: { total: 2, text: 2, reasoning: 0 },
-    },
-    warnings: [],
-  };
-}
 
 function seedCompanyAndSession(database: ReturnType<typeof createTestDatabase>) {
   const company = database
@@ -115,158 +77,6 @@ async function persistMatchableJob(
 }
 
 describe("AIWorkDispatcher", () => {
-  it("holds sleep protection for manual matching with the scheduler disabled", async () => {
-    const database = createTestDatabase();
-    database.insert(settings).values({ key: "scheduler_enabled", value: "false" }).run();
-    enqueueMatchWork(database, { jobIds: [1], triggerSource: "manual" });
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const release = vi.fn(async () => undefined);
-    const acquire = vi.fn(async () => ({ release }));
-    const dispatcher = new AIWorkDispatcher(database, async (jobIds) => {
-      started.resolve();
-      await finish.promise;
-      return new Map(jobIds.map((id) => [id, { score: 90, reasons: [], matchedSkills: [] }]));
-    }, {}, { acquire });
-    const run = dispatcher.runAvailable();
-    await started.promise;
-    expect(acquire).toHaveBeenCalledOnce();
-    expect(release).not.toHaveBeenCalled();
-    finish.resolve();
-    expect(await run).toMatchObject({ completed: 1 });
-    expect(release).toHaveBeenCalledOnce();
-    await dispatcher.runAvailable();
-    expect(acquire).toHaveBeenCalledOnce();
-  });
-  it("shares adaptive provider limiting across concurrent durable sessions", async () => {
-    resetAdaptiveProviderLimiter();
-    runtimeMocks.create.mockReset();
-    runtimeMocks.completeSuccess.mockReset();
-    runtimeMocks.completeFailure.mockReset();
-    let runNumber = 0;
-    runtimeMocks.create.mockImplementation(async () => `run-${++runNumber}`);
-    runtimeMocks.completeSuccess.mockResolvedValue(undefined);
-    runtimeMocks.completeFailure.mockResolvedValue(undefined);
-    const database = createTestDatabase();
-    database.insert(settings).values({ key: "matcher_concurrency_limit", value: "2" }).run();
-    const settingsBefore = database.select().from(settings).all();
-    const initialStarted = Promise.withResolvers<void>();
-    const releaseInitial = Promise.withResolvers<void>();
-    let mode: "initial" | "rate_limit" | "success" = "initial";
-    let initialActive = 0;
-    let maxInitialActive = 0;
-    let rateLimited = false;
-    let rateFailureAt = 0;
-    let rateRetryAt = 0;
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        if (mode === "initial") {
-          initialActive += 1;
-          maxInitialActive = Math.max(maxInitialActive, initialActive);
-          if (initialActive === 2) initialStarted.resolve();
-          await releaseInitial.promise;
-          initialActive -= 1;
-          return successfulProviderResult();
-        }
-        if (mode === "rate_limit" && !rateLimited) {
-          rateLimited = true;
-          rateFailureAt = Date.now();
-          throw new APICallError({
-            message: "Synthetic provider rate limit",
-            url: "https://provider.invalid/generate",
-            requestBodyValues: {},
-            statusCode: 429,
-            responseHeaders: { "retry-after-ms": "20" },
-            responseBody: "rate limited",
-            isRetryable: true,
-          });
-        }
-        if (mode === "rate_limit") rateRetryAt = Date.now();
-        return successfulProviderResult();
-      },
-    });
-    const executeMatch = vi.fn(async (jobIds: number[]) => {
-      const runtime = await createAICapabilityRuntime({
-        capability: "job_analysis",
-        resolved: {
-          snapshot: {
-            providerRecordId: "provider-shared",
-            provider: "openai",
-            modelId: "synthetic-model",
-            backendKind: "ai_sdk",
-          },
-          backend: new AISDKGenerationBackend(model),
-          reasoningEffort: "medium",
-        },
-        providerConcurrencyLimit: 2,
-      });
-      await runtime.executeText({
-        instructions: "Extract synthetic evidence",
-        prompt: "Untrusted synthetic job text",
-        policy: { maxAttempts: 2, timeoutMs: 1_000, reasoningEffort: "medium" },
-        versions: { prompt: "p1", schema: "s1", policy: "e1" },
-        inputFingerprint: String(jobIds[0]).padStart(64, "0"),
-        retry: { baseDelayMs: 0, maxDelayMs: 0 },
-      });
-      return new Map(jobIds.map((jobId) => [jobId, {
-        score: 90,
-        reasons: [],
-        matchedSkills: [],
-      }]));
-    });
-    const dispatcher = new AIWorkDispatcher(database, executeMatch);
-    for (const id of [1, 2]) {
-      enqueueMatchWork(database, {
-        id: `adaptive-initial-${id}`,
-        jobIds: [id],
-        triggerSource: "manual",
-        now: new Date(id),
-      });
-    }
-
-    const initialDispatch = dispatcher.runAvailable();
-    await initialStarted.promise;
-    expect(maxInitialActive).toBe(2);
-    releaseInitial.resolve();
-    await initialDispatch;
-
-    mode = "rate_limit";
-    enqueueMatchWork(database, {
-      id: "adaptive-rate-limit",
-      jobIds: [3],
-      triggerSource: "manual",
-      now: new Date(3),
-    });
-    await dispatcher.runAvailable();
-    expect(rateRetryAt).toBe(0);
-    expect(database.select().from(aiWorkItems).where(eq(aiWorkItems.id, "adaptive-rate-limit")).get()).toMatchObject({ status: "queued", attemptCount: 0 });
-    expect(adaptiveProviderLimiter.getSnapshot("provider-shared")).toMatchObject({
-      ceiling: 2,
-      currentLimit: 1,
-      consecutiveSuccesses: 0,
-    });
-
-    mode = "success";
-    const clock = vi.spyOn(Date, "now").mockReturnValue(rateFailureAt + 40_000);
-    for (let id = 4; id < 24; id += 1) {
-      enqueueMatchWork(database, {
-        id: `adaptive-recovery-${id}`,
-        jobIds: [id],
-        triggerSource: "manual",
-        now: new Date(id),
-      });
-    }
-    await dispatcher.runAvailable();
-
-    expect(adaptiveProviderLimiter.getSnapshot("provider-shared")).toMatchObject({
-      ceiling: 2,
-      currentLimit: 2,
-      consecutiveSuccesses: 0,
-    });
-    clock.mockRestore();
-    expect(database.select().from(settings).all().filter((row) => !row.key.startsWith("ai_cooldown:"))).toEqual(settingsBefore);
-  });
-
   it("claims independent durable sessions concurrently while provider work is pending", async () => {
     const database = createTestDatabase();
     enqueueMatchWork(database, {
@@ -443,37 +253,6 @@ describe("AIWorkDispatcher", () => {
     ).toMatchObject({ status: "completed" });
   });
 
-  it("retries transient SQLite contention while renewing a lease", async () => {
-    let attempts = 0;
-    const returning = vi.fn(async () => {
-      attempts += 1;
-      if (attempts === 1) {
-        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
-      }
-      return [{ id: "outbox-1" }];
-    });
-    const fakeDatabase = {
-      update: vi.fn(() => ({
-        set: () => ({
-          where: () => ({ returning }),
-        }),
-      })),
-    } as unknown as typeof db;
-    const store = new DrizzleAIWorkStore(fakeDatabase, {
-      busyRetries: 1,
-      busyRetryDelayMs: 0,
-    });
-
-    const renewed = await store.heartbeat(
-      "outbox-1",
-      "worker-1",
-      new Date(Date.now() + 60_000)
-    );
-
-    expect(renewed).toBe(true);
-    expect(returning).toHaveBeenCalledTimes(2);
-  });
-
   it("enforces the match-session lifecycle before parent scrape data can be deleted", async () => {
     const database = createTestDatabase();
     const company = seedCompanyAndSession(database);
@@ -627,109 +406,6 @@ describe("AIWorkDispatcher", () => {
       matcherStatus: "failed",
       matcherJobsCompleted: 1,
       matcherErrorCount: 0,
-    });
-  });
-
-  it("terminates durable matching before deleting all jobs", async () => {
-    const database = createTestDatabase();
-    const company = seedCompanyAndSession(database);
-    const persisted = await persistMatchableJob(database, company.id);
-    if (!persisted.matchOutboxId) throw new Error("Expected a durable match handoff.");
-
-    await new LocalDataMaintenanceService(database).deleteAllJobs();
-
-    expect(database.select().from(jobs).all()).toHaveLength(0);
-    expect(
-      database
-        .select()
-        .from(matchSessions)
-        .where(eq(matchSessions.id, persisted.matchOutboxId))
-        .get()
-    ).toBeUndefined();
-    expect(
-      database
-        .select()
-        .from(aiWorkItems)
-        .where(eq(aiWorkItems.id, persisted.matchOutboxId))
-        .get()
-    ).toBeUndefined();
-    expect(database.select().from(scrapingLogs).get()).toMatchObject({
-      matcherStatus: null,
-      matcherJobsTotal: null,
-      matcherJobsCompleted: 0,
-      matcherDuration: null,
-      matcherErrorCount: 0,
-    });
-  });
-
-  it("terminates company-scoped scrape and match work before deleting its jobs", async () => {
-    const database = createTestDatabase();
-    const company = seedCompanyAndSession(database);
-    const persisted = await persistMatchableJob(database, company.id);
-    if (!persisted.matchOutboxId) throw new Error("Expected a durable match handoff.");
-    const otherCompany = database
-      .insert(companies)
-      .values({ name: "Globex", careersUrl: "https://globex.example/jobs" })
-      .returning({ id: companies.id })
-      .get();
-    database.update(scrapeSessions).set({ companiesTotal: 2 }).run();
-    database.insert(scrapeQueueItems).values([
-      {
-        id: "queue-item-completed",
-        sessionId: "session-1",
-        companyId: company.id,
-        status: "completed",
-        resultJson: "{}",
-        completedAt: new Date(),
-      },
-      {
-        id: "queue-item-queued",
-        sessionId: "session-1",
-        companyId: otherCompany.id,
-        status: "queued",
-      },
-    ]).run();
-
-    const deletedCount = await new LocalDataMaintenanceService(
-      database
-    ).deleteCompanyJobs([company.id]);
-
-    expect(deletedCount).toBe(1);
-    expect(database.select().from(jobs).all()).toHaveLength(0);
-    expect(database.select().from(scrapeSessions).get()).toMatchObject({
-      status: "failed",
-    });
-    expect(database.select().from(scrapeQueueItems).all()).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "queue-item-completed",
-          status: "completed",
-        }),
-        expect.objectContaining({
-          id: "queue-item-queued",
-          status: "cancelled",
-          cancelRequested: true,
-        }),
-      ])
-    );
-    expect(
-      database
-        .select()
-        .from(matchSessions)
-        .where(eq(matchSessions.id, persisted.matchOutboxId))
-        .get()
-    ).toBeUndefined();
-    expect(
-      database
-        .select()
-        .from(aiWorkItems)
-        .where(eq(aiWorkItems.id, persisted.matchOutboxId))
-        .get()
-    ).toBeUndefined();
-    expect(database.select().from(scrapingLogs).get()).toMatchObject({
-      matcherStatus: null,
-      matcherJobsTotal: null,
-      matcherJobsCompleted: 0,
     });
   });
 

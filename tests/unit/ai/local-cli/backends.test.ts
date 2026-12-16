@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   chmod,
   mkdtemp,
@@ -303,7 +304,7 @@ describe("OpenCode CLI backend", () => {
     const backend = createOpenCodeBackend(
       openCodeExecutable,
       async () => {
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await expect.poll(() => existsSync(pidPath), { timeout: 3_000 }).toBe(true);
         throw new Error("synthetic SDK load failure");
       }
     );

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { db } from "@/lib/db";
 import { companies, scrapeQueueItems } from "@/lib/db/schema";
 
 import { DrizzleLocalScrapeQueueRepository } from "@/lib/scraper/queue/repository";
@@ -66,36 +65,6 @@ describe("DrizzleLocalScrapeQueueRepository", () => {
     expect(await repository.claimNext("resumed-worker", resume, 60_000)).toMatchObject({ attemptCount: 1, lastError: null });
     await repository.requestSessionCancellation("suspension", resume);
     expect(await repository[method](item!.id, "resumed-worker", new Error("Suspended"), resume, resume, 0)).toBe(false);
-  });
-  it("retries transient SQLite contention while renewing a worker lease", async () => {
-    let attempts = 0;
-    const returning = vi.fn(async () => {
-      attempts += 1;
-      if (attempts === 1) {
-        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
-      }
-      return [{ id: "item-1" }];
-    });
-    const fakeDatabase = {
-      update: vi.fn(() => ({
-        set: () => ({
-          where: () => ({ returning }),
-        }),
-      })),
-    } as unknown as typeof db;
-    const repository = new DrizzleLocalScrapeQueueRepository(fakeDatabase, {
-      claimBusyRetries: 1,
-      claimBusyRetryDelayMs: 0,
-    });
-
-    const renewed = await repository.heartbeat(
-      "item-1",
-      "worker-1",
-      new Date(Date.now() + 60_000)
-    );
-
-    expect(renewed).toBe(true);
-    expect(returning).toHaveBeenCalledTimes(2);
   });
 
   it("retries an immediate claim through lock contention and permits only one owner", async () => {

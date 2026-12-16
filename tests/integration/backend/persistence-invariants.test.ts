@@ -1,17 +1,20 @@
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   companies,
   jobs,
-  people,
-  peopleImportIssues,
-  peopleImportSessions,
-  personSourceRecords,
+  matchResults,
   profile,
   resumes,
   settings,
 } from "@/lib/db/schema";
+import { migrateLocalDatabase } from "@/lib/db/migrations";
 import { PersistencePreflightError, runPersistencePreflight } from "@/lib/db/persistence-preflight";
+import { createMigrationsThrough } from "@test/helpers/migrations";
+import { preMatchColumnsJobs } from "@test/helpers/migration-schema";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 import { insertJobsWithMatches } from "@test/helpers/match-fixtures";
 
@@ -41,34 +44,6 @@ describe("local persistence invariants", () => {
       { key: null as never, value: "invalid" },
     ])).rejects.toThrow();
     expect(database.select().from(settings).all()).toEqual([]);
-  });
-
-  it("deduplicates repeated source identities and records the issue atomically", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
-    const { importPeopleCsv } = await import("@/lib/people/sync/import");
-    const duplicateCsv = [
-      "First Name,Last Name,Profile URL,Company,Position,Connected On",
-      "Ada,Lovelace,https://linkedin.com/in/ada,Acme,Engineer,2024-01-01",
-      "Ada,Lovelace,https://linkedin.com/in/ada,Acme,Engineer,2024-01-01",
-    ].join("\n");
-
-    await expect(importPeopleCsv({
-      source: "linkedin",
-      content: duplicateCsv,
-      fileName: "connections.csv",
-    })).resolves.toMatchObject({ insertedRows: 1, duplicateRows: 1 });
-    expect(database.select().from(people).all()).toHaveLength(1);
-    expect(database.select().from(personSourceRecords).all()).toHaveLength(1);
-    expect(database.select().from(peopleImportSessions).get()).toMatchObject({
-      status: "completed",
-      totalRows: 2,
-      duplicateRows: 1,
-    });
-    expect(database.select().from(peopleImportIssues).get()).toMatchObject({
-      rowNumber: 3,
-      kind: "duplicate",
-    });
   });
 
   it("enforces singleton profile, resume lineage, job status, and score constraints", () => {
@@ -128,5 +103,31 @@ describe("local persistence invariants", () => {
     ]).run();
 
     expect(() => runPersistencePreflight(database)).toThrow(PersistencePreflightError);
+  });
+
+  it("drops obsolete job match storage while preserving application and result identities", () => {
+    const { database, connection } = harness.createDatabase({ migrate: false });
+    const previous = createMigrationsThrough(44, "switchy-before-read-model-");
+    try {
+      migrateLocalDatabase(database, previous);
+      const company = database.insert(companies).values({ name: "Upgrade", careersUrl: "https://upgrade.example/jobs" }).returning().get();
+      const job = database.insert(preMatchColumnsJobs).values({ companyId: company.id, title: "Applied role", url: "https://upgrade.example/jobs/1", status: "applied", matchScore: 50, matchReasons: "[]" }).returning().get();
+      database.insert(matchResults).values({ id: "preserved-match", jobId: job.id, candidateFingerprint: "candidate", jobFingerprint: "job", scoringPolicyVersion: "current-policy", source: "ai", score: 88, confidence: 0, breakdownJson: "{}", evidenceJson: "{}" }).run();
+      migrateLocalDatabase(database, join(process.cwd(), "drizzle"));
+      expect(database.select().from(jobs).get()).toMatchObject({ id: job.id, companyId: company.id, status: "applied" });
+      expect(database.select().from(matchResults).get()).toMatchObject({ id: "preserved-match", jobId: job.id, score: 88 });
+      const columns = connection.pragma("table_info(jobs)") as Array<{ name: string }>;
+      expect(columns.map((column) => column.name)).not.toContain("match_score");
+      expect(connection.pragma("foreign_key_check")).toEqual([]);
+    } finally { rmSync(previous, { recursive: true, force: true }); }
+  });
+
+  it("allows preflight before the versioned match ledger exists", () => {
+    const { database } = harness.createDatabase({ migrate: false });
+    const previous = createMigrationsThrough(15, "switchy-before-match-ledger-");
+    try {
+      migrateLocalDatabase(database, previous);
+      expect(runPersistencePreflight(database)).toMatchObject({ existingSchema: true, invalidMatchScores: 0 });
+    } finally { rmSync(previous, { recursive: true, force: true }); }
   });
 });

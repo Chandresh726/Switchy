@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -32,6 +32,8 @@ import {
 } from "@/lib/ai/providers/reasoning-controls";
 import { isReasoningEffort } from "@/lib/ai/providers/types";
 import { AIError, AIRateLimitError, parseRetryAfterHeaders } from "@/lib/ai/shared/errors";
+
+import { spawnLocalCLI } from "./spawn";
 
 const DENY_ALL_PERMISSIONS = [
   { action: "*", resource: "*", effect: "deny" as const },
@@ -455,26 +457,31 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
         && knownReasoningEfforts?.includes(input.reasoningEffort)
         ? input.reasoningEffort
         : undefined;
-      const created = await client.session.create(
-        {
-          title: "Switchy AI execution",
-          agent: "switchy",
-          model: {
-            id: model.modelID,
-            providerID: model.providerID,
-            variant,
+      try {
+        const created = await client.session.create(
+          {
+            title: "Switchy AI execution",
+            agent: "switchy",
+            model: {
+              id: model.modelID,
+              providerID: model.providerID,
+              variant,
+            },
+            location: { directory },
+            permissions: DENY_ALL_PERMISSIONS,
           },
-          location: { directory },
-          permissions: DENY_ALL_PERMISSIONS,
-        },
-        { signal: input.signal }
-      );
-      sessionID = created.id;
+          { signal: input.signal }
+        );
+        sessionID = created.id;
 
-      await client.session.instructions.entry.put(
-        { sessionID, key: "switchy", value: input.instructions },
-        { signal: input.signal }
-      );
+        await client.session.instructions.entry.put(
+          { sessionID, key: "switchy", value: input.instructions },
+          { signal: input.signal }
+        );
+      } catch (error) {
+        if (input.signal.aborted) input.signal.throwIfAborted();
+        throw error;
+      }
 
       const onAbort = () => {
         if (sessionID) void client.session.interrupt(
@@ -610,7 +617,8 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
           warningCodes: [],
         };
       } catch (error) {
-        if (error instanceof AIError || input.signal.aborted) throw error;
+        if (input.signal.aborted) input.signal.throwIfAborted();
+        if (error instanceof AIError) throw error;
         throw mapOpenCodeError(error);
       } finally {
         removeAbortListener?.();
@@ -653,7 +661,7 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
     const model = input.reasoningEffort
       ? `${input.modelId}#${input.reasoningEffort}`
       : input.modelId;
-    const child = spawn(this.executable, [
+    const child = spawnLocalCLI(this.executable, [
       "run",
       "--model",
       model,
@@ -665,7 +673,6 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
       "Switchy AI execution",
     ], {
       cwd: directory,
-      shell: false,
       stdio: ["pipe", "pipe", "pipe"],
       env: process.env,
     });
@@ -742,8 +749,7 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
 
   private async removeOfficialCLISession(sessionID: string): Promise<void> {
     await new Promise<void>((resolve) => {
-      const child = spawn(this.executable, ["api", "delete", `/api/session/${sessionID}`], {
-        shell: false,
+      const child = spawnLocalCLI(this.executable, ["api", "delete", `/api/session/${sessionID}`], {
         stdio: "ignore",
       });
       const timer = setTimeout(() => child.kill("SIGTERM"), 2_000);
@@ -774,11 +780,10 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
     const port = await reservePort();
     const password = randomBytes(24).toString("base64url");
     const username = "opencode";
-    const child = spawn(
+    const child = spawnLocalCLI(
       this.executable,
       ["serve", "--hostname", "127.0.0.1", "--port", String(port)],
       {
-        shell: false,
         stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,

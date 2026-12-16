@@ -93,9 +93,14 @@ vi.mock("@/lib/db", () => ({
 }));
 
 const realPlatform = process.platform;
+const realGetuid = process.getuid;
 
 function usePlatform(platform: string): void {
   Object.defineProperty(process, "platform", { value: platform, configurable: true });
+}
+
+function useGetuid(uid: (() => number) | undefined): void {
+  Object.defineProperty(process, "getuid", { value: uid, configurable: true });
 }
 
 function plistPath(label: string): string {
@@ -111,10 +116,12 @@ describe("scheduler host agents", () => {
     store.bootstrapFail.clear();
     store.schedulerEnabled = "true";
     usePlatform("darwin");
+    useGetuid(() => 501);
   });
 
   afterEach(() => {
     usePlatform(realPlatform);
+    useGetuid(realGetuid);
   });
 
   it("skips host management off macOS", async () => {

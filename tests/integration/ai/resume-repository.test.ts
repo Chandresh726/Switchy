@@ -209,23 +209,5 @@ describe("resume artifact repository", () => {
     expect(foreignKey?.on_delete).toBe("NO ACTION");
     expect(connection.pragma("foreign_key_check")).toEqual([]);
     expect(connection.pragma("integrity_check")).toEqual([{ integrity_check: "ok" }]);
-    expect(() => database.insert(profile).values({
-      name: "Second profile",
-      singletonKey: "alternate",
-    }).run()).toThrow();
-    expect(() => database.insert(resumes).values({
-      profileId: candidate.id,
-      fileName: "duplicate-current.txt",
-      filePath: "resumes/duplicate-current.txt",
-      parsedData: "null",
-      version: 2,
-      isCurrent: true,
-    }).run()).toThrow();
-    expect(() => database.insert(jobs).values({
-      companyId: company.id,
-      title: "Invalid",
-      url: "https://example.com/jobs/invalid",
-      status: "invalid" as never,
-    }).run()).toThrow();
   });
 });

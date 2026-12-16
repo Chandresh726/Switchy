@@ -2,12 +2,67 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { IHttpClient } from "@/lib/scraper/infrastructure/http-client";
 import { RipplingScraper } from "@/lib/scraper/platforms/rippling";
-import {
-  createRipplingAlgoliaPayload,
-  createRipplingDetailPage,
-  createRipplingEntry,
-} from "@test/fixtures/platforms/rippling";
 import { createHttpClientStub } from "@test/helpers/scraper-clients";
+
+interface RipplingLocationFixture {
+  name: string;
+  country: string;
+  countryCode: string;
+  state: string;
+  stateCode: string | null;
+  city: string;
+  workplaceType: "ON_SITE" | "REMOTE" | "HYBRID";
+}
+
+function createRipplingEntry(
+  id: string,
+  name: string,
+  locations: RipplingLocationFixture[]
+) {
+  return {
+    id,
+    name,
+    url: `https://ats.rippling.com/rippling/jobs/${id}`,
+    department: { name: "Engineering" },
+    locations,
+    language: "en-US",
+  };
+}
+
+function createRipplingAlgoliaPayload(
+  entries: ReturnType<typeof createRipplingEntry>[],
+  options: { page?: number; nbPages?: number } = {}
+) {
+  return {
+    results: [
+      {
+        page: options.page ?? 0,
+        nbPages: options.nbPages ?? 1,
+        nbHits: entries.length,
+        hits: entries.map((entry, index) => ({
+          objectID: `${entry.id}__${index}`,
+          jobId: entry.id,
+          name: entry.name,
+          url: entry.url,
+          department: entry.department,
+          departmentName: entry.department.name,
+          locationNames: entry.locations.map((location) => location.name),
+          locations: entry.locations,
+        })),
+      },
+    ],
+  };
+}
+
+function createRipplingDetailPage(
+  title: string,
+  description: string
+): Response {
+  return new Response(
+    `<html><body><h1>${title}</h1><main><p>${description}</p><p>pay range $120,000 - $180,000 USD per year</p></main></body></html>`,
+    { status: 200, headers: { "Content-Type": "text/html" } }
+  );
+}
 
 function createHttpMock(
   listingPayload: unknown = createRipplingAlgoliaPayload([]),

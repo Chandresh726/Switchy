@@ -1,7 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 
 import { CLI_IDLE_SHUTDOWN_MS } from "@/lib/ai/local-cli/constants";
 import type {
@@ -20,6 +19,7 @@ import { isReasoningEffort } from "@/lib/ai/providers/types";
 import { AIError } from "@/lib/ai/shared/errors";
 
 import { CodexAppServerClient } from "./codex-client";
+import { spawnLocalCLI } from "./spawn";
 
 interface CodexModel {
   id?: string;
@@ -239,8 +239,7 @@ export class CodexCLIBackend implements AIGenerationBackend {
   async getVersion(): Promise<string | undefined> {
     if (this.version) return this.version;
     this.version = await new Promise<string | undefined>((resolve) => {
-      const child = spawn(this.executable, ["--version"], {
-        shell: false,
+      const child = spawnLocalCLI(this.executable, ["--version"], {
         stdio: ["ignore", "pipe", "ignore"],
       });
       let output = "";

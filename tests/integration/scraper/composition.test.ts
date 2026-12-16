@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { companies, jobs, scrapeQueueItems, settings } from "@/lib/db/schema";
-import { migrateOutdatedScraperSources } from "@/lib/db/scraper-source-migrations";
 import { createLocalScrapeQueueService } from "@/lib/scraper";
 import type { IHttpClient } from "@/lib/scraper/infrastructure/http-client";
 import { createHttpClientStub } from "@test/helpers/scraper-clients";
@@ -46,16 +45,14 @@ describe("scraper composition", () => {
     expect(get.mock.calls.filter(([url]) => url.endsWith("1"))).toHaveLength(1);
   });
 
-  it("starts Visa as a new Workday company and deduplicates repeat ingestion", async () => {
+  it("deduplicates repeat Workday ingestion", async () => {
     const { database } = sqlite.createDatabase();
-    const old = database.insert(companies).values({ name: "Visa", platform: "visa",
-      careersUrl: "https://www.visa.co.uk/en_gb/jobs/" }).returning().get();
-    database.insert(jobs).values({ companyId: old.id, title: "Legacy Visa role",
-      externalId: "visa-REF97308A", url: "https://www.visa.co.uk/en_gb/jobs/REF97308A" }).run();
-    migrateOutdatedScraperSources(database);
-    const company = database.select().from(companies).get()!;
-    expect(company.id).not.toBe(old.id);
-    expect(database.select().from(jobs).all()).toEqual([]);
+    const company = database.insert(companies).values({
+      name: "Visa",
+      platform: "workday",
+      careersUrl: "https://visa.wd5.myworkdayjobs.com/Visa",
+      boardToken: "visa/Visa",
+    }).returning().get();
     database.insert(settings).values({ key: "scraper_keep_device_awake", value: "false" }).run();
     const post = vi.fn(async () => ({ total: 1, jobPostings: [
       { title: "Engineer", externalPath: "/job/IN/Engineer_REF97308A", locationsText: "India" },

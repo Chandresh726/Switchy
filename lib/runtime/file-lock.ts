@@ -43,7 +43,8 @@ export class LockBusyError extends Error {}
 
 async function removeEmptyDirectory(directory: string): Promise<void> {
   await rmdir(directory).catch((error: NodeJS.ErrnoException) => {
-    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code ?? "")) throw error;
+    const allowed = ["ENOENT", "ENOTEMPTY", "EEXIST", ...(process.platform === "win32" ? ["EPERM", "EBUSY"] : [])];
+    if (!allowed.includes(error.code ?? "")) throw error;
   });
 }
 
@@ -62,7 +63,9 @@ async function reclaimStaleLock(lockPath: string): Promise<void> {
       ? !processIsAlive(owner.pid) || predatesCurrentBoot(owner.startedAt)
       : lockStats && Date.now() - lockStats.mtimeMs > INVALID_LOCK_GRACE_MS;
     if (stale) await unlink(ownerPath).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
+      const ignored = error.code === "ENOENT"
+        || (process.platform === "win32" && (error.code === "EPERM" || error.code === "EBUSY"));
+      if (!ignored) throw error;
     });
   }
   // Never recursively remove a published lock. A competing reclaimer may
@@ -105,7 +108,10 @@ export async function withDirectoryLock<T>(
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes(code ?? "")) throw error;
-        if (code === "EPERM" && !(await stat(lockPath).catch(() => null))) throw error;
+        if (code === "EPERM" && !(await stat(lockPath).catch(() => null))) {
+          if (process.platform === "win32" && await stat(path.dirname(lockPath)).catch(() => null)) continue;
+          throw error;
+        }
         await reclaimStaleLock(lockPath);
         if (!(await stat(lockPath).catch(() => null))) continue;
         if (Date.now() >= deadline) throw new LockBusyError(`Timed out waiting for ${path.basename(lockPath)}`);

@@ -17,8 +17,8 @@ export async function stageResumeFile(
   fs.mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
   const ext = path.extname(file.name);
   const filename = `${randomUUID()}${ext}`;
-  const finalPath = path.join(RESUME_UPLOAD_TYPE, filename);
-  const stagingPath = path.join(RESUME_UPLOAD_TYPE, RESUME_STAGING_DIRECTORY, `${filename}.tmp`);
+  const finalPath = path.posix.join(RESUME_UPLOAD_TYPE, filename);
+  const stagingPath = path.posix.join(RESUME_UPLOAD_TYPE, RESUME_STAGING_DIRECTORY, `${filename}.tmp`);
   fs.writeFileSync(getUploadFilePath(stagingPath), buffer, { mode: 0o600 });
   return {
     finalPath,
@@ -52,7 +52,7 @@ export function listResumeStagingFiles(): Array<{ path: string; modifiedAtMs: nu
   if (!fs.existsSync(stagingDir)) return [];
   return fs.readdirSync(stagingDir, { withFileTypes: true }).flatMap((entry) => {
     if (!entry.isFile()) return [];
-    const relativePath = path.join(RESUME_UPLOAD_TYPE, RESUME_STAGING_DIRECTORY, entry.name);
+    const relativePath = path.posix.join(RESUME_UPLOAD_TYPE, RESUME_STAGING_DIRECTORY, entry.name);
     const stats = fs.statSync(getUploadFilePath(relativePath));
     return [{ path: relativePath, modifiedAtMs: stats.mtimeMs }];
   });

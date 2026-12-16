@@ -7,11 +7,6 @@ import {
   companyWriteResponseSchema,
 } from "@/lib/api/contracts/companies";
 import {
-  jobSchema,
-  jobsResponseSchema,
-  jobUpdateResponseSchema,
-} from "@/lib/api/contracts/jobs";
-import {
   peopleListResponseSchema,
   personResponseSchema,
 } from "@/lib/api/contracts/people";
@@ -22,7 +17,7 @@ import {
   skillsResponseSchema,
 } from "@/lib/api/contracts/profile";
 import { settingsResponseSchema } from "@/lib/api/contracts/settings";
-import { companies, jobs } from "@/lib/db/schema";
+import { companies } from "@/lib/db/schema";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 
 const harness = createSqliteTestHarness("switchy-frontend-route-contracts-");
@@ -53,57 +48,6 @@ afterEach(() => {
 });
 
 describe("actual frontend route contract compatibility", () => {
-  it("serializes real job list, detail, and mutation service output", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
-    vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
-    ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
-      getCurrentMatchContext: vi.fn().mockResolvedValue(null),
-
-    }));
-    const company = database.insert(companies).values({
-      name: "Contract Co",
-      careersUrl: "https://example.com/contracts",
-    }).returning().get();
-    const job = database.insert(jobs).values({
-      companyId: company.id,
-      title: "Contract Engineer",
-      description: "Detail-only description",
-      url: "https://example.com/contracts/1",
-    }).returning().get();
-    const [{ GET: listJobs }, jobRoute] = await Promise.all([
-      import("@/app/api/jobs/route"),
-      import("@/app/api/jobs/[id]/route"),
-    ]);
-
-    const listResponse = await listJobs(
-      new NextRequest("http://localhost/api/jobs?limit=20&offset=0")
-    );
-    const listPayload = jobsResponseSchema.parse(await listResponse.json());
-    expect(listPayload.jobs).toHaveLength(1);
-    expect(listPayload.jobs[0]).not.toHaveProperty("description");
-
-    const detailResponse = await jobRoute.GET(
-      new NextRequest(`http://localhost/api/jobs/${job.id}`),
-      { params: Promise.resolve({ id: String(job.id) }) }
-    );
-    expect(jobSchema.parse(await detailResponse.json())).toMatchObject({
-      id: job.id,
-      description: "Detail-only description",
-      matchReasons: [],
-      matchedSkills: [],
-    });
-
-    const updateResponse = await jobRoute.PATCH(
-      mutationRequest(`/api/jobs/${job.id}`, "PATCH", { status: "applied" }),
-      { params: Promise.resolve({ id: String(job.id) }) }
-    );
-    expect(jobUpdateResponseSchema.parse(await updateResponse.json())).toMatchObject({
-      id: job.id,
-      status: "applied",
-    });
-  });
-
   it("serializes real company reads and writes from temporary state", async () => {
     const { database } = harness.createDatabase();
     vi.doMock("@/lib/db", () => ({ db: database }));

@@ -4,18 +4,14 @@ import * as schema from "@/lib/db/schema";
 
 type ScoredJob = typeof schema.jobs.$inferInsert & {
   matchScore?: number | null;
-  matchReasons?: string | null;
-  matchedSkills?: string | null;
-  missingSkills?: string | null;
-  recommendations?: string | null;
 };
 
 // Seed scores in the authoritative result ledger, including older-source cases.
 export function insertJobsWithMatches(database: BetterSQLite3Database<typeof schema>, input: ScoredJob | ScoredJob[]) {
   const values = Array.isArray(input) ? input : [input];
   const rows = database.insert(schema.jobs).values(values.map((value) => {
-    const { matchScore, matchReasons, matchedSkills, missingSkills, recommendations, ...job } = value;
-    void matchScore; void matchReasons; void matchedSkills; void missingSkills; void recommendations;
+    const { matchScore, ...job } = value;
+    void matchScore;
     return job;
   })).returning().all();
   rows.forEach((job, index) => {

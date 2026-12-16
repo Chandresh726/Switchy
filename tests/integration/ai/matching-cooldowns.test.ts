@@ -1,7 +1,11 @@
+import { APICallError } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { withMatchFallback } from "@/lib/ai/matcher/fallback";
+import { AISDKGenerationBackend } from "@/lib/ai/runtime/ai-sdk-backend";
 import type { BackendResult } from "@/lib/ai/runtime/backend";
 import { adaptiveProviderLimiter, resetAdaptiveProviderLimiter } from "@/lib/ai/runtime/adaptive-provider-limiter";
 import { createAICapabilityRuntime } from "@/lib/ai/runtime/capability-runtime";
@@ -10,13 +14,16 @@ import { providerModelScope, providerQuotaScope } from "@/lib/ai/runtime/provide
 import { createAIRunRepository } from "@/lib/ai/runtime/run-repository";
 import type { ResolvedModelSnapshot } from "@/lib/ai/runtime/types";
 import { AIRateLimitError } from "@/lib/ai/shared/errors";
-import { aiRunAttempts, aiRuns } from "@/lib/db/schema";
+import { AIWorkDispatcher } from "@/lib/ai/work-items/dispatcher";
+import { enqueueMatchWork } from "@/lib/ai/work-items/repository";
+import { aiRunAttempts, aiRuns, aiWorkItems, settings } from "@/lib/db/schema";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 
 const state = vi.hoisted(() => ({
   repository: undefined as unknown as ReturnType<typeof createAIRunRepository>,
   resolve: vi.fn(),
 }));
+vi.mock("@/lib/db", () => ({ db: {} }));
 vi.mock("@/lib/ai/runtime/default-run-repository", () => ({
   get aiRunRepository() { return state.repository; },
 }));
@@ -139,5 +146,146 @@ describe("matching model cooldown routing", () => {
     expect(adaptiveProviderLimiter.getSnapshot(providerModelScope(account, fallback.modelId))).toMatchObject({ active: 0, cooldownUntil: 0 });
     active.success();
     (await acquire(fallback)).success();
+  });
+
+  it("shares adaptive provider limiting across concurrent durable sessions", async () => {
+    testDatabase.insert(settings).values({ key: "matcher_concurrency_limit", value: "2" }).run();
+    const settingsBefore = testDatabase.select().from(settings).all();
+    const initialStarted = Promise.withResolvers<void>();
+    const releaseInitial = Promise.withResolvers<void>();
+    let mode: "initial" | "rate_limit" | "success" = "initial";
+    let initialActive = 0;
+    let maxInitialActive = 0;
+    let rateLimited = false;
+    let rateFailureAt = 0;
+    let rateRetryAt = 0;
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => {
+        if (mode === "initial") {
+          initialActive += 1;
+          maxInitialActive = Math.max(maxInitialActive, initialActive);
+          if (initialActive === 2) initialStarted.resolve();
+          await releaseInitial.promise;
+          initialActive -= 1;
+          return {
+            content: [{ type: "text", text: "Synthetic analysis" }],
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: {
+              inputTokens: { total: 4, noCache: 4, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 2, text: 2, reasoning: 0 },
+            },
+            warnings: [],
+          };
+        }
+        if (mode === "rate_limit" && !rateLimited) {
+          rateLimited = true;
+          rateFailureAt = Date.now();
+          throw new APICallError({
+            message: "Synthetic provider rate limit",
+            url: "https://provider.invalid/generate",
+            requestBodyValues: {},
+            statusCode: 429,
+            responseHeaders: { "retry-after-ms": "20" },
+            responseBody: "rate limited",
+            isRetryable: true,
+          });
+        }
+        if (mode === "rate_limit") rateRetryAt = Date.now();
+        return {
+          content: [{ type: "text", text: "Synthetic analysis" }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: {
+            inputTokens: { total: 4, noCache: 4, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 2, text: 2, reasoning: 0 },
+          },
+          warnings: [],
+        };
+      },
+    });
+    const sharedProviderId = "11111111-1111-4111-8111-111111111111";
+    const executeMatch = vi.fn(async (jobIds: number[]) => {
+      const runtime = await createAICapabilityRuntime({
+        capability: "job_analysis",
+        resolved: {
+          snapshot: {
+            providerRecordId: sharedProviderId,
+            provider: "openai",
+            modelId: "synthetic-model",
+            backendKind: "ai_sdk",
+          },
+          backend: new AISDKGenerationBackend(model),
+          reasoningEffort: "medium",
+        },
+        providerConcurrencyLimit: 2,
+      });
+      await runtime.executeText({
+        instructions: "Extract synthetic evidence",
+        prompt: "Untrusted synthetic job text",
+        policy: { maxAttempts: 2, timeoutMs: 1_000, reasoningEffort: "medium" },
+        versions: { prompt: "p1", schema: "s1", policy: "e1" },
+        inputFingerprint: String(jobIds[0]).padStart(64, "0"),
+        retry: { baseDelayMs: 0, maxDelayMs: 0 },
+      });
+      return new Map(jobIds.map((jobId) => [jobId, {
+        score: 90,
+        reasons: [],
+        matchedSkills: [],
+      }]));
+    });
+    const dispatcher = new AIWorkDispatcher(testDatabase, executeMatch);
+    for (const id of [1, 2]) {
+      enqueueMatchWork(testDatabase, {
+        id: `adaptive-initial-${id}`,
+        jobIds: [id],
+        triggerSource: "manual",
+        now: new Date(id),
+      });
+    }
+
+    const initialDispatch = dispatcher.runAvailable();
+    await initialStarted.promise;
+    expect(maxInitialActive).toBe(2);
+    releaseInitial.resolve();
+    await initialDispatch;
+
+    mode = "rate_limit";
+    enqueueMatchWork(testDatabase, {
+      id: "adaptive-rate-limit",
+      jobIds: [3],
+      triggerSource: "manual",
+      now: new Date(3),
+    });
+    await dispatcher.runAvailable();
+    expect(rateRetryAt).toBe(0);
+    expect(testDatabase.select().from(aiWorkItems).where(eq(aiWorkItems.id, "adaptive-rate-limit")).get())
+      .toMatchObject({ status: "queued", attemptCount: 0 });
+    expect(adaptiveProviderLimiter.getSnapshot(sharedProviderId)).toMatchObject({
+      ceiling: 2,
+      currentLimit: 1,
+      consecutiveSuccesses: 0,
+    });
+
+    mode = "success";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(rateFailureAt + 40_000);
+    try {
+      for (let id = 4; id < 24; id += 1) {
+        enqueueMatchWork(testDatabase, {
+          id: `adaptive-recovery-${id}`,
+          jobIds: [id],
+          triggerSource: "manual",
+          now: new Date(id),
+        });
+      }
+      await dispatcher.runAvailable();
+      expect(adaptiveProviderLimiter.getSnapshot(sharedProviderId)).toMatchObject({
+        ceiling: 2,
+        currentLimit: 2,
+        consecutiveSuccesses: 0,
+      });
+      expect(testDatabase.select().from(settings).all().filter((row) => !row.key.startsWith("ai_cooldown:")))
+        .toEqual(settingsBefore);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

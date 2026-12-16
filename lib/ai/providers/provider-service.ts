@@ -170,7 +170,7 @@ export async function reconcileConfiguredLocalCLIProviders(
   );
 }
 
-export async function getProviderById(
+async function getProviderById(
   providerId: string,
   database: BetterSQLite3Database<typeof databaseSchema> = db
 ): Promise<ProviderRecord | null> {

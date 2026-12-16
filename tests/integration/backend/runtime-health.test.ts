@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -19,6 +20,8 @@ const harness = createSqliteTestHarness("switchy-runtime-health-");
 
 afterEach(() => {
   vi.doUnmock("@/lib/db");
+  vi.doUnmock("@/lib/jobs/scheduler");
+  vi.doUnmock("@/lib/runtime/update-maintenance");
   vi.resetModules();
 });
 
@@ -175,4 +178,20 @@ it("requires initialized subsystems for an update candidate behind maintenance",
     health.setScrapeQueueRecovery("failed");
     expect((await health.getReadinessHealth()).ready).toBe(false);
   } finally { vi.unstubAllEnvs(); }
+});
+
+it("waits for durable work to finish before permitting lifecycle updates", async () => {
+  const { database } = harness.createDatabase();
+  vi.doMock("@/lib/db", () => ({ db: database }));
+  vi.doMock("@/lib/jobs/scheduler", () => ({ getSchedulerStatus: async () => ({ isRunning: false }) }));
+  vi.doMock("@/lib/runtime/update-maintenance", () => ({ hasRecentMutation: () => false }));
+  const { GET } = await import("@/app/api/lifecycle/activity/route");
+  const request = new Request("http://localhost/api/lifecycle/activity");
+  expect(await (await GET(request)).json()).toEqual({ idle: true });
+  database.insert(aiWorkItems).values({ id: "queued", workType: "match_jobs", payloadJson: "{}", status: "queued" }).run();
+  expect(await (await GET(request)).json()).toEqual({ idle: false });
+  database.update(aiWorkItems).set({ status: "running" }).where(eq(aiWorkItems.id, "queued")).run();
+  expect(await (await GET(request)).json()).toEqual({ idle: false });
+  database.update(aiWorkItems).set({ status: "completed" }).where(eq(aiWorkItems.id, "queued")).run();
+  expect(await (await GET(request)).json()).toEqual({ idle: true });
 });

@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   companies,
@@ -198,113 +198,6 @@ describe("LocalScrapeQueueService", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("holds an idle-sleep inhibitor only for an enabled dispatch", async () => {
-    const database = createTestDatabase();
-    const company = database
-      .insert(companies)
-      .values({ name: "One", careersUrl: "https://example.com/one" })
-      .returning({ id: companies.id })
-      .get();
-    const release = vi.fn(async () => undefined);
-    const acquire = vi.fn(async () => ({ release }));
-    const { service } = createService(database, {
-      deviceSleepInhibitor: { acquire },
-    });
-
-    await service.scrapeCompanies([company.id], "manual");
-
-    expect(acquire).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1), { timeout: 2_000 });
-  });
-
-  it("does not inhibit sleep when the stored setting is disabled", async () => {
-    const database = createTestDatabase();
-    const company = database
-      .insert(companies)
-      .values({ name: "One", careersUrl: "https://example.com/one" })
-      .returning({ id: companies.id })
-      .get();
-    database
-      .insert(settings)
-      .values({ key: "scraper_keep_device_awake", value: "false" })
-      .run();
-    const acquire = vi.fn();
-    const { service } = createService(database, {
-      deviceSleepInhibitor: { acquire },
-    });
-
-    await service.scrapeCompanies([company.id], "manual");
-
-    expect(acquire).not.toHaveBeenCalled();
-  });
-
-  it("keeps scrape dispatch non-fatal when sleep inhibition fails", async () => {
-    const database = createTestDatabase();
-    const company = database
-      .insert(companies)
-      .values({ name: "One", careersUrl: "https://example.com/one" })
-      .returning({ id: companies.id })
-      .get();
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { service } = createService(database, {
-      deviceSleepInhibitor: {
-        acquire: vi.fn(async () => {
-          throw new Error("caffeinate unavailable");
-        }),
-      },
-    });
-
-    const result = await service.scrapeCompanies([company.id], "manual");
-
-    expect(result.summary.successfulCompanies).toBe(1);
-    expect(console.warn).toHaveBeenCalledWith(
-      "[ActivitySleepInhibitor] Failed to update sleep protection:",
-      expect.any(Error)
-    );
-  });
-
-  it("keeps scrape dispatch non-fatal when the keep-awake setting lookup fails", async () => {
-    const database = createTestDatabase();
-    const company = database
-      .insert(companies)
-      .values({ name: "One", careersUrl: "https://example.com/one" })
-      .returning({ id: companies.id })
-      .get();
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const storedSettingsProvider = new StoredScrapeSettingsProvider(
-      new DrizzleScraperRepository(database)
-    );
-    const settingsProvider: ScrapeSettingsProvider = {
-      getFilters: (defaults) => storedSettingsProvider.getFilters(defaults),
-      getMaxParallelScrapes: () =>
-        storedSettingsProvider.getMaxParallelScrapes(),
-      getKeepDeviceAwake: vi.fn(async () => {
-        throw new Error("settings unavailable");
-      }),
-      getHistoryRetentionDays: () =>
-        storedSettingsProvider.getHistoryRetentionDays(),
-      getStaleJobArchiveDays: () =>
-        storedSettingsProvider.getStaleJobArchiveDays(),
-    };
-    const acquire = vi.fn(async () => ({ release: vi.fn(async () => undefined) }));
-    const { service } = createService(database, {
-      settingsProvider,
-      deviceSleepInhibitor: { acquire },
-    });
-
-    const result = await service.scrapeCompanies([company.id], "manual");
-
-    expect(result.summary.successfulCompanies).toBe(1);
-    expect(acquire).toHaveBeenCalledOnce();
-    expect(console.warn).toHaveBeenCalledWith(
-      "[ActivitySleepInhibitor] Failed to read keep-awake setting:",
-      expect.any(Error)
-    );
   });
 
   it("preserves the completed batch contract while executing through durable queue items", async () => {

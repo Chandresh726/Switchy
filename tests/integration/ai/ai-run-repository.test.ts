@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createAIRunRepository } from "@/lib/ai/runtime/run-repository";
 import { aiRunAttempts, aiRuns, aiWorkItems, settings } from "@/lib/db/schema";
 import { migrateLocalDatabase } from "@/lib/db/migrations";
+import { createMigrationsThrough } from "@test/helpers/migrations";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 
 const harness = createSqliteTestHarness("switchy-ai-runs-");
@@ -42,26 +43,8 @@ function createRunInput() {
 }
 
 function createLegacyMigrationsFolder(): string {
-  const source = join(process.cwd(), "drizzle");
-  const destination = mkdtempSync(join(tmpdir(), "switchy-legacy-migrations-"));
+  const destination = createMigrationsThrough(14, "switchy-legacy-migrations-");
   temporaryDirectories.push(destination);
-  mkdirSync(join(destination, "meta"), { recursive: true });
-
-  const journal = JSON.parse(
-    readFileSync(join(source, "meta", "_journal.json"), "utf8")
-  ) as { entries: Array<{ idx: number; tag: string }> };
-  const legacyEntries = journal.entries.filter((entry) => entry.idx <= 14);
-  for (const entry of legacyEntries) {
-    cpSync(
-      join(source, `${entry.tag}.sql`),
-      join(destination, `${entry.tag}.sql`)
-    );
-  }
-  writeFileSync(
-    join(destination, "meta", "_journal.json"),
-    JSON.stringify({ ...journal, entries: legacyEntries })
-  );
-
   return destination;
 }
 
@@ -295,12 +278,16 @@ describe("AI run migration and repository", () => {
     const home = mkdtempSync(join(tmpdir(), "switchy-fresh-home-"));
     temporaryDirectories.push(home);
     const projectRoot = process.cwd();
-    const environment: NodeJS.ProcessEnv = { ...process.env, HOME: home };
+    const environment: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
     delete environment.SWITCHY_HOME;
 
     execFileSync(
-      join(projectRoot, "node_modules", ".bin", "drizzle-kit"),
-      ["migrate", "--config=drizzle.config.ts"],
+      process.execPath,
+      [
+        join(projectRoot, "node_modules", "drizzle-kit", "bin.cjs"),
+        "migrate",
+        "--config=drizzle.config.ts",
+      ],
       {
         cwd: projectRoot,
         env: environment,
@@ -316,16 +303,20 @@ describe("AI run migration and repository", () => {
       "switchy.db"
     );
     const { connection, database } = harness.connect(databasePath);
-    expect(database.select().from(aiRuns).all()).toEqual([]);
-    expect(database.select().from(aiWorkItems).all()).toEqual([]);
-    expect(connection.pragma("index_list('ai_runs')")).toEqual(
-      expect.arrayContaining([expect.objectContaining({ name: "ai_runs_created_at_idx" })])
-    );
-    expect(connection.pragma("index_list('match_logs')")).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: "match_logs_model_completed_idx" }),
-      ])
-    );
+    try {
+      expect(database.select().from(aiRuns).all()).toEqual([]);
+      expect(database.select().from(aiWorkItems).all()).toEqual([]);
+      expect(connection.pragma("index_list('ai_runs')")).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "ai_runs_created_at_idx" })])
+      );
+      expect(connection.pragma("index_list('match_logs')")).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "match_logs_model_completed_idx" }),
+        ])
+      );
+    } finally {
+      connection.close();
+    }
   });
 
   it("upgrades a populated pre-ledger database without losing existing data", () => {
