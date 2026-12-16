@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { cp, mkdir, open, readdir, stat } from "node:fs/promises";
+import { cp, mkdir, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { syncDirectory } from "./lifecycle-state.js";
+import { syncDirectory, syncFile } from "../../../lib/runtime/atomic-file.js";
 import { readJsonFile, writeJsonFileAtomic } from "./files.js";
 import type { SwitchyPaths } from "./types.js";
 
@@ -118,10 +118,7 @@ export async function syncTree(directory: string): Promise<void> {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const file = path.join(directory, entry.name);
     if (entry.isDirectory()) await syncTree(file);
-    else if (entry.isFile()) {
-      const handle = await open(file, "r");
-      try { await handle.sync(); } finally { await handle.close(); }
-    }
+    else if (entry.isFile()) await syncFile(file);
   }
   await syncDirectory(directory);
 }

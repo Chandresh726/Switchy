@@ -269,8 +269,12 @@ function normalizedPermission(value: unknown): NativeNotificationPermission {
     : "unavailable";
 }
 
+export function supportsNativeNotifications(): boolean {
+  return process.platform === "darwin";
+}
+
 async function notificationPermission(request: boolean): Promise<NotificationPermissionResponse> {
-  if (process.platform !== "darwin") return { success: true, permission: "unavailable" };
+  if (!supportsNativeNotifications()) return { success: true, permission: "unavailable" };
   try {
     const response = await helperRequest(
       "permission",
@@ -310,7 +314,7 @@ export async function stopNativeNotifications(): Promise<{ success: true }> {
 }
 
 export function openNativeNotificationSettings(): { success: true } {
-  if (process.platform !== "darwin") {
+  if (!supportsNativeNotifications()) {
     throw new ValidationError(
       "Native notification settings are not available on this platform.",
       "native_notification_settings_unavailable",
@@ -329,7 +333,7 @@ export function openNativeNotificationSettings(): { success: true } {
 }
 
 export async function sendNativeNotification(input: NativeNotificationInput): Promise<void> {
-  if (process.platform !== "darwin") {
+  if (!supportsNativeNotifications()) {
     throw new ValidationError(
       "Native notifications are only available on macOS.",
       "native_notifications_unavailable",

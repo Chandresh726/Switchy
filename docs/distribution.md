@@ -144,9 +144,10 @@ Every release is append-only; corrections use a new patch version.
 
 Installed production runtimes expose **Settings → Startup, power & updates**. Startup
 at sign-in and automatic updates are independent and default to off until the
-user chooses them. Opening the browser at sign-in is a separate preference.
-Startup registration is currently supported on macOS; automatic updates work
-on all supported runtime targets.
+user chooses them. Opening a browser on the host at sign-in is a separate
+preference. Startup registration is supported on macOS, Windows, and Linux
+when a systemd user session is available. The same update manager runs on all
+supported runtime targets.
 
 Existing installations without lifecycle support need one stopped upgrade with
 the latest CLI: run `pnpm dlx @chandresh726/switchy@latest stop`, then
@@ -179,26 +180,27 @@ version. The startup item is refreshed on explicit starts and settings changes. 
 and lifecycle logs rotate at 10 MiB and retain a bounded previous tail. `logs`
 reads a bounded suffix rather than loading the whole log.
 
-On macOS, enabling startup writes the per-user
-`~/Library/LaunchAgents/com.switchy.lifecycle.plist` and enables the item for the
-next login. This is separate from the scheduler's existing host agents. Disabling
-startup leaves the current session running. `switchy stop` suppresses background
-restarts until an explicit start or the next opted-in login. No system daemon
-or administrator access is required. macOS background-item restrictions still
-apply. A sleeping or powered-off laptop does not run Switchy.
+Enabling startup registers the installed supervisor with the signed-in user's
+OS: a LaunchAgent on macOS, a Task Scheduler task on Windows, or a systemd user
+unit on Linux. It starts the locally selected runtime without contacting the
+package registry. Disabled startup leaves the current session running.
+`switchy stop` suppresses background restarts until an explicit start or the
+next opted-in login. Startup does not change automatic sign-in, machine
+services, or the host's power settings. The Windows task starts at sign-in,
+not before it.
 
-Automatic updates check GitHub's stable release every six hours while Switchy
+Automatic updates check GitHub's stable release every 30 minutes while Switchy
 is running. Settings requests usually wake the manager immediately; the fallback
-check handles them within about 30 seconds. Minor and patch releases can install automatically; major
-versions require an explicit download and restart from **System Info**. An open
-Switchy tab postpones automatic installation, including background tabs, to
-protect unsaved edits. The download icon beside the version stages an update
-without stopping Switchy. Once downloaded, it becomes a restart icon. Restarting
-permits installation with tabs open; save edits first. Queued and running work
-must finish before installation proceeds.
+check handles them within about 30 seconds. Enabling automatic updates requests
+an immediate check. Minor and patch releases install and restart automatically
+once queued and running work and recent writes have cleared. Major versions
+require an explicit download and restart from **System Info**. An idle browser
+tab does not block an update. A tab with local edits can keep its current page
+and reload when the user is ready. The download icon beside the version stages
+an update without stopping Switchy.
 
-With automatic updates enabled, preparation can run while work or tabs are
-active. Only installation waits for them to finish. Downloading a release never
+With automatic updates enabled, preparation can run during active work.
+Installation waits for queued and running work to finish. Downloading a release never
 changes the selected runtime or startup/update preferences. Settings show the
 current preparation stage and download percentage. After a requested restart,
 the browser checks immediately, then reconnects at one-to-five-second intervals
@@ -264,8 +266,8 @@ from launching the supervisor. Startup and update opt-ins remain unchanged.
 Source runs, including `pnpm dev` and `pnpm start` from a checkout, show these
 controls but disable startup and update actions. Development runs send no
 lifecycle heartbeats, and unsupported source production runs stop after the
-capability probe. They do not create browser leases that defer installed updates. Those actions manage the
-versioned production runtimes installed by the CLI; they do not update a source
+capability probe. The startup and update actions manage the versioned production
+runtimes installed by the CLI. They do not update a source
 checkout or restart the development server. Keep-awake settings can still be
 used in development. End-to-end startup and update testing requires a packaged
 production build containing the changes being tested.

@@ -173,6 +173,7 @@ function mockNotificationRuntime(
   }));
   vi.doMock("@/lib/notifications/native-notifier", () => ({
     sendNativeNotification: mocks.sendNativeNotification,
+    supportsNativeNotifications: () => true,
   }));
 }
 

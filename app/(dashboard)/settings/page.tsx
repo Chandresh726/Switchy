@@ -69,6 +69,10 @@ function clampScraperStaleJobArchiveDays(value: number): number {
   return Math.min(SCRAPER_SETTINGS.staleJobArchiveDays.maximum, Math.max(SCRAPER_SETTINGS.staleJobArchiveDays.minimum, value));
 }
 
+function hasEdits(edits: object): boolean {
+  return Object.values(edits).some((value) => value !== undefined);
+}
+
 interface MatcherLocalEdits {
   fallbackSettings?: Partial<FallbackSettings>;
   jobAnalysisModel?: string;
@@ -357,32 +361,6 @@ function SettingsContent() {
     scraperLocalEdits.filterCountry !== undefined ||
     scraperLocalEdits.filterCity !== undefined ||
     scraperLocalEdits.filterTitleKeywords !== undefined;
-  const matcherHasUnsavedChanges =
-    matcherLocalEdits.fallbackSettings !== undefined ||
-    matcherLocalEdits.jobAnalysisModel !== undefined ||
-    matcherLocalEdits.jobAnalysisProviderId !== undefined ||
-    matcherLocalEdits.jobAnalysisReasoningEffort !== undefined ||
-    matcherLocalEdits.matcherModel !== undefined ||
-    matcherLocalEdits.matcherProviderId !== undefined ||
-    matcherLocalEdits.matcherReasoningEffort !== undefined ||
-    matcherLocalEdits.batchSize !== undefined ||
-    matcherLocalEdits.maxRetries !== undefined ||
-    matcherLocalEdits.concurrencyLimit !== undefined ||
-    matcherLocalEdits.timeoutMs !== undefined ||
-    matcherLocalEdits.autoMatchAfterScrape !== undefined;
-
-  const aiWritingHasUnsavedChanges =
-    aiWritingLocalEdits.referralTone !== undefined ||
-    aiWritingLocalEdits.referralLength !== undefined ||
-    aiWritingLocalEdits.followUpTone !== undefined ||
-    aiWritingLocalEdits.followUpLength !== undefined ||
-    aiWritingLocalEdits.coverLetterTone !== undefined ||
-    aiWritingLocalEdits.coverLetterLength !== undefined ||
-    aiWritingLocalEdits.coverLetterFocus !== undefined ||
-    aiWritingLocalEdits.aiWritingModel !== undefined ||
-    aiWritingLocalEdits.aiWritingProviderId !== undefined ||
-    aiWritingLocalEdits.aiWritingReasoningEffort !== undefined;
-
   // Setters for Matcher settings
   const setJobAnalysisModel = (value: string) => {
     const defaultReasoningEffort = resolveReasoningSelection({
@@ -531,6 +509,7 @@ function SettingsContent() {
   const fallbackSettingsValid = () => {
     const fallback = { ...settings, ...matcherLocalEdits.fallbackSettings };
     for (const stage of ["job_analysis", "matcher"] as const) {
+      if (!Object.keys(matcherLocalEdits.fallbackSettings ?? {}).some((key) => key.startsWith(`${stage}_fallback_`))) continue;
       if (fallback[`${stage}_fallback_enabled`] !== "true") continue;
       const provider = fallback[`${stage}_fallback_provider_id`] ?? "";
       const modelId = fallback[`${stage}_fallback_model`];
@@ -554,16 +533,8 @@ function SettingsContent() {
   useSettingsAutosave({
     edits: resumeParserLocalEdits,
     setEdits: setResumeParserLocalEdits,
-    enabled:
-      Object.values(resumeParserLocalEdits).some(
-        (value) => value !== undefined,
-      ) &&
-      Boolean(resumeParserProviderId && resumeParserModel) &&
-      !resumeParserModelsState.loading &&
-      resumeParserModelsState.models.some(
-        ({ modelId }) => modelId === resumeParserModel,
-      ),
-    delay: 300,
+    enabled: hasEdits(resumeParserLocalEdits) && modelSelectionValid("resume_parser"),
+    delay: 0,
     errorMessage: "Failed to save resume parser settings",
     cache: "invalidate",
     updates: {
@@ -572,30 +543,77 @@ function SettingsContent() {
       resume_parser_reasoning_effort: resumeParserReasoningEffort,
     },
   });
-  useSettingsAutosave({
-    edits: matcherLocalEdits,
+  const { analysisEdits, matchEdits, fallbackEdits, matcherOptions } = useMemo(() => {
+    const {
+      jobAnalysisModel, jobAnalysisProviderId, jobAnalysisReasoningEffort,
+      matcherModel, matcherProviderId, matcherReasoningEffort,
+      fallbackSettings, ...matcherOptions
+    } = matcherLocalEdits;
+    return {
+      analysisEdits: { jobAnalysisModel, jobAnalysisProviderId, jobAnalysisReasoningEffort },
+      matchEdits: { matcherModel, matcherProviderId, matcherReasoningEffort },
+      fallbackEdits: { fallbackSettings },
+      matcherOptions,
+    };
+  }, [matcherLocalEdits]);
+  const analysisSave = useSettingsAutosave<MatcherLocalEdits>({
+    edits: analysisEdits,
     setEdits: setMatcherLocalEdits,
-    enabled:
-      matcherHasUnsavedChanges &&
-      providerOptions.length > 0 &&
-      modelSelectionValid("job_analysis") &&
-      modelSelectionValid("matcher") &&
-      fallbackSettingsValid(),
-    delay: 400,
-    errorMessage: "Failed to save matcher settings",
+    enabled: hasEdits(analysisEdits) && modelSelectionValid("job_analysis"),
+    delay: 0,
+    errorMessage: "Failed to save job analysis model",
     updates: {
       job_analysis_model: jobAnalysisModel,
       job_analysis_provider_id: jobAnalysisProviderId,
       job_analysis_reasoning_effort: jobAnalysisReasoningEffort,
+    },
+    onSaved: (data, previous) => {
+      if (previous?.job_analysis_fallback_enabled === "true" && data.job_analysis_fallback_enabled === "false"
+        && data.job_analysis_fallback_provider_id === data.job_analysis_provider_id
+        && data.job_analysis_fallback_model === data.job_analysis_model) {
+        toast.warning("Job analysis fallback was turned off because it is now the primary model.");
+      }
+    },
+  });
+  const matchSave = useSettingsAutosave<MatcherLocalEdits>({
+    edits: matchEdits,
+    setEdits: setMatcherLocalEdits,
+    enabled: hasEdits(matchEdits) && modelSelectionValid("matcher"),
+    delay: 0,
+    errorMessage: "Failed to save final match model",
+    updates: {
       matcher_model: matcherModel,
       matcher_provider_id: matcherProviderId,
       matcher_reasoning_effort: matcherReasoningEffort,
-      matcher_batch_size: batchSize,
-      matcher_max_retries: maxRetries,
-      matcher_concurrency_limit: concurrencyLimit,
-      matcher_timeout_ms: timeoutMs,
-      matcher_auto_match_after_scrape: autoMatchAfterScrape,
-      ...matcherLocalEdits.fallbackSettings,
+    },
+    onSaved: (data, previous) => {
+      if (previous?.matcher_fallback_enabled === "true" && data.matcher_fallback_enabled === "false"
+        && data.matcher_fallback_provider_id === data.matcher_provider_id
+        && data.matcher_fallback_model === data.matcher_model) {
+        toast.warning("Final match fallback was turned off because it is now the primary model.");
+      }
+    },
+  });
+  const fallbackSave = useSettingsAutosave<MatcherLocalEdits>({
+    edits: fallbackEdits,
+    setEdits: setMatcherLocalEdits,
+    enabled: fallbackEdits.fallbackSettings !== undefined && fallbackSettingsValid(),
+    delay: 0,
+    errorMessage: "Failed to save matching fallback settings",
+    updates: fallbackEdits.fallbackSettings ?? {},
+  });
+  const matchingOptionsSave = useSettingsAutosave<MatcherLocalEdits>({
+    edits: matcherOptions,
+    setEdits: setMatcherLocalEdits,
+    enabled: hasEdits(matcherOptions),
+    delay: 400,
+    errorMessage: "Failed to save matching options",
+    updates: {
+      matcher_batch_size: matcherOptions.batchSize,
+      matcher_max_retries: matcherOptions.maxRetries,
+      matcher_concurrency_limit: matcherOptions.concurrencyLimit,
+      matcher_timeout_ms: matcherOptions.timeoutMs,
+      matcher_auto_match_after_scrape: matcherOptions.autoMatchAfterScrape,
     },
   });
   useSettingsAutosave({
@@ -623,26 +641,30 @@ function SettingsContent() {
       scraper_filter_title_keywords: filterTitleKeywords,
     },
   });
+  const writingModelEdited = aiWritingLocalEdits.aiWritingModel !== undefined
+    || aiWritingLocalEdits.aiWritingProviderId !== undefined
+    || aiWritingLocalEdits.aiWritingReasoningEffort !== undefined;
   useSettingsAutosave({
     edits: aiWritingLocalEdits,
     setEdits: setAIWritingLocalEdits,
     enabled:
-      aiWritingHasUnsavedChanges &&
-      providerOptions.length > 0 &&
-      modelSelectionValid("ai_writing"),
-    delay: 400,
+      hasEdits(aiWritingLocalEdits) &&
+      (!writingModelEdited || modelSelectionValid("ai_writing")),
+    delay: 0,
     errorMessage: "Failed to save AI writing settings",
     updates: {
-      referral_tone: referralTone,
-      referral_length: referralLength,
-      follow_up_tone: followUpTone,
-      follow_up_length: followUpLength,
-      cover_letter_tone: coverLetterTone,
-      cover_letter_length: coverLetterLength,
-      cover_letter_focus: coverLetterFocus,
-      ai_writing_model: aiWritingModel,
-      ai_writing_provider_id: aiWritingProviderId,
-      ai_writing_reasoning_effort: aiWritingReasoningEffort,
+      referral_tone: aiWritingLocalEdits.referralTone,
+      referral_length: aiWritingLocalEdits.referralLength,
+      follow_up_tone: aiWritingLocalEdits.followUpTone,
+      follow_up_length: aiWritingLocalEdits.followUpLength,
+      cover_letter_tone: aiWritingLocalEdits.coverLetterTone,
+      cover_letter_length: aiWritingLocalEdits.coverLetterLength,
+      cover_letter_focus: aiWritingLocalEdits.coverLetterFocus,
+      ...(writingModelEdited && {
+        ai_writing_model: aiWritingModel,
+        ai_writing_provider_id: aiWritingProviderId,
+        ai_writing_reasoning_effort: aiWritingReasoningEffort,
+      }),
     },
   });
 
@@ -656,7 +678,13 @@ function SettingsContent() {
   });
 
   const matchUnmatchedMutation = useMutation({
-    mutationFn: queueUnmatchedJobs,
+    mutationFn: async (days: number) => {
+      const saved = await Promise.all([
+        analysisSave.flush(), matchSave.flush(), fallbackSave.flush(), matchingOptionsSave.flush(),
+      ]);
+      if (!saved.every(Boolean)) throw new Error("Finish saving the matching settings before starting a match.");
+      return queueUnmatchedJobs(days);
+    },
     onSuccess: (data) => {
       toast.success(`${data.total} ${data.total === 1 ? "job" : "jobs"} queued for matching`, {
         action: {

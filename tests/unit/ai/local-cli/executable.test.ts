@@ -1,4 +1,5 @@
-import { chmod } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -54,5 +55,27 @@ describe("local CLI executable resolution", () => {
     mocks.settingValue = "/missing/advanced/codex";
     process.env.SWITCHY_CODEX_CLI_PATH = executable;
     await expect(resolveCLIExecutable("codex_cli")).resolves.toBeNull();
+  });
+
+  it("uses native Windows executables and discovers the standalone Codex installation", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const home = await mkdtemp(path.join(os.tmpdir(), "switchy-cli-path-"));
+    try {
+      Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
+      vi.spyOn(os, "homedir").mockReturnValue(home);
+      delete process.env.SWITCHY_CODEX_CLI_PATH;
+      process.env.PATH = home;
+      const standalone = path.join(home, ".codex", "packages", "standalone", "current", "bin");
+      await mkdir(standalone, { recursive: true });
+      await writeFile(path.join(home, "opencode"), "#!/bin/sh", { mode: 0o755 });
+      await writeFile(path.join(home, "opencode.exe"), "", { mode: 0o755 });
+      await writeFile(path.join(standalone, "codex.exe"), "", { mode: 0o755 });
+      await expect(resolveCLIExecutable("opencode_cli")).resolves.toBe(path.join(home, "opencode.exe"));
+      await expect(resolveCLIExecutable("codex_cli")).resolves.toBe(path.join(standalone, "codex.exe"));
+    } finally {
+      Object.defineProperty(process, "platform", descriptor);
+      vi.restoreAllMocks();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });

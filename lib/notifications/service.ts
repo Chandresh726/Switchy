@@ -33,7 +33,7 @@ import { processSingleton } from "@/lib/runtime/process-singleton";
 import { ScheduledSingleFlightDispatcher } from "@/lib/runtime/single-flight-dispatcher";
 import { getSettingsWithDefaults } from "@/lib/settings/settings-service";
 
-import { sendNativeNotification } from "./native-notifier";
+import { sendNativeNotification, supportsNativeNotifications } from "./native-notifier";
 
 const MAX_DELIVERY_ATTEMPTS = 3;
 const DELIVERY_RETRY_DELAY_MS = 5 * 60 * 1_000;
@@ -156,6 +156,8 @@ async function getNextDeliveryRetryAt(enabledAt: Date): Promise<Date | null> {
 }
 
 async function runScheduledMatchNotifications(): Promise<NotificationDispatchSummary> {
+  if (!supportsNativeNotifications()) return { sent: 0, nextRunAt: null };
+
   const settings = await getSettingsWithDefaults();
   if (settings.notifications_enabled !== "true") {
     return { sent: 0, nextRunAt: null };

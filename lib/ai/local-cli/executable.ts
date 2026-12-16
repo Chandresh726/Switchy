@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import { eq } from "drizzle-orm";
@@ -40,9 +41,16 @@ export async function resolveCLIExecutable(
   }
 
   const pathEntries = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  // npm also installs an extensionless Unix launcher on Windows. Switchy
+  // spawns the provider without a shell, so look for the native executable.
+  const command = process.platform === "win32" ? `${config.command}.exe` : config.command;
   for (const entry of pathEntries) {
-    const candidate = path.join(entry, config.command);
+    const candidate = path.join(entry, command);
     if (await isExecutable(candidate)) return candidate;
+  }
+  if (process.platform === "win32" && provider === "codex_cli") {
+    const standalone = path.join(os.homedir(), ".codex", "packages", "standalone", "current", "bin", command);
+    if (await isExecutable(standalone)) return standalone;
   }
 
   return null;

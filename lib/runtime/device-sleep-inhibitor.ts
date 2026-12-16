@@ -1,4 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { Socket } from "node:net";
+import path from "node:path";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -30,16 +33,15 @@ async function confirmAssertion(child: ChildProcess): Promise<boolean> {
   return false;
 }
 
-export class CaffeinateDeviceSleepInhibitor implements DeviceSleepInhibitor {
+class ProcessDeviceSleepInhibitor implements DeviceSleepInhibitor {
   constructor(
-    private readonly platform: NodeJS.Platform = process.platform,
-    private readonly spawnProcess: SpawnProcess = (command, args) =>
-      spawn(command, args, { stdio: "ignore" }),
-    private readonly confirm: ConfirmAssertion = confirmAssertion
+    private readonly start: (() => ChildProcess) | undefined,
+    private readonly confirm: ConfirmAssertion
   ) {}
 
   async acquire(): Promise<DeviceSleepInhibitorLease> {
-    if (this.platform !== "darwin") return { release: async () => undefined };
+    const start = this.start;
+    if (!start) return { release: async () => undefined };
 
     let activeProcess: ChildProcess | null = null;
     let restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -51,7 +53,7 @@ export class CaffeinateDeviceSleepInhibitor implements DeviceSleepInhibitor {
       try {
         child.kill();
       } catch (error) {
-        console.warn("[DeviceSleepInhibitor] Failed to stop caffeinate assertion:", error);
+        console.warn("[DeviceSleepInhibitor] Failed to stop sleep assertion:", error);
       }
     };
 
@@ -69,20 +71,18 @@ export class CaffeinateDeviceSleepInhibitor implements DeviceSleepInhibitor {
       if (released || activeProcess) return;
       let child: ChildProcess | null = null;
       try {
-        // The assertion lasts for this lease, and -w also bounds it to the
-        // server lifetime if the server crashes before releasing the lease.
-        child = this.spawnProcess(CAFFEINATE_PATH, ["-i", "-w", String(process.pid)]);
+        child = start();
         activeProcess = child;
         const current = child;
         const spawned = new Promise<void>((resolve, reject) => {
           current.once("spawn", resolve);
           current.once("error", reject);
-          current.once("exit", () => reject(new Error("Caffeinate exited before acquisition")));
+          current.once("exit", () => reject(new Error("Sleep inhibitor exited before acquisition")));
         });
         const onFailure = () => {
           if (released || activeProcess !== current) return;
           activeProcess = null;
-          console.warn("[DeviceSleepInhibitor] Caffeinate exited; restoring sleep protection.");
+          console.warn("[DeviceSleepInhibitor] Helper exited; restoring sleep protection.");
           stopProcess(current);
           scheduleRestart();
         };
@@ -93,7 +93,7 @@ export class CaffeinateDeviceSleepInhibitor implements DeviceSleepInhibitor {
         if (released || activeProcess !== current) return;
         const confirmed = await this.confirm(current);
         if (released || activeProcess !== current) return;
-        if (!confirmed) throw new Error("macOS did not confirm the sleep assertion");
+        if (!confirmed) throw new Error("The host did not confirm the sleep assertion");
         restartDelayMs = 1_000;
       } catch (error) {
         if (child && activeProcess !== child) return;
@@ -102,7 +102,7 @@ export class CaffeinateDeviceSleepInhibitor implements DeviceSleepInhibitor {
           stopProcess(child);
         }
         if (!released) {
-          console.warn("[DeviceSleepInhibitor] Failed to start caffeinate assertion:", error);
+          console.warn("[DeviceSleepInhibitor] Failed to start sleep assertion:", error);
           scheduleRestart();
         }
       }
@@ -123,6 +123,57 @@ export class CaffeinateDeviceSleepInhibitor implements DeviceSleepInhibitor {
   }
 }
 
+export class CaffeinateDeviceSleepInhibitor extends ProcessDeviceSleepInhibitor {
+  constructor(
+    platform: NodeJS.Platform = process.platform,
+    spawnProcess: SpawnProcess = (command, args) => spawn(command, args, { stdio: "ignore" }),
+    confirm: ConfirmAssertion = confirmAssertion
+  ) {
+    // The assertion is also bounded to the server lifetime if it crashes.
+    super(platform === "darwin" ? () => spawnProcess(CAFFEINATE_PATH, ["-i", "-w", String(process.pid)]) : undefined, confirm);
+  }
+}
+
+function windowsHelperPath(): string {
+  return path.join(process.cwd(), "bin", "switchy-sleep-inhibitor.exe");
+}
+
+export function supportsDeviceSleepInhibition(): boolean {
+  if (process.platform === "darwin") return existsSync(CAFFEINATE_PATH);
+  return process.platform === "win32" && existsSync(windowsHelperPath());
+}
+
+async function confirmWindowsAssertion(child: ChildProcess): Promise<boolean> {
+  const output = child.stdout;
+  if (!output) return false;
+
+  return new Promise((resolve) => {
+    let line = "";
+    const finish = (confirmed: boolean) => {
+      clearTimeout(timeout);
+      child.off("exit", onExit);
+      output.destroy();
+      resolve(confirmed);
+    };
+    const onExit = () => finish(false);
+    const timeout = setTimeout(onExit, 2_000);
+    child.once("exit", onExit);
+    output.on("data", (chunk: Buffer) => {
+      line += chunk.toString();
+      if (line.includes("\n") || line.length > 16) finish(line.trim() === "ready");
+    });
+  });
+}
+
 export function createDeviceSleepInhibitor(): DeviceSleepInhibitor {
+  if (process.platform === "win32") {
+    const helper = windowsHelperPath();
+    return new ProcessDeviceSleepInhibitor(existsSync(helper) ? () => {
+      const child = spawn(helper, [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+      // Keep the pipe open for the assertion without preventing server exit.
+      if (child.stdin instanceof Socket) child.stdin.unref();
+      return child;
+    } : undefined, confirmWindowsAssertion);
+  }
   return new CaffeinateDeviceSleepInhibitor();
 }

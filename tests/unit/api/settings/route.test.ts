@@ -122,6 +122,25 @@ describe("settings route", () => {
     expect(mocks.upsertSettings).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("saves a primary model and disables duplicate fallbacks (analysis inherits primary: %s)", async (inheritsPrimary) => {
+    mocks.getSettingsWithDefaults.mockResolvedValue({
+      matcher_provider_id: "provider-1", matcher_model: "previous", matcher_reasoning_effort: "",
+      job_analysis_provider_id: inheritsPrimary ? "" : "provider-1",
+      job_analysis_model: inheritsPrimary ? "" : "analysis",
+      matcher_fallback_enabled: "true", matcher_fallback_provider_id: "provider-2", matcher_fallback_model: "backup",
+      job_analysis_fallback_enabled: "true", job_analysis_fallback_provider_id: "provider-2", job_analysis_fallback_model: "backup",
+    });
+    const response = await PATCH(new Request("http://localhost/api/settings", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ matcher_model: "backup", matcher_provider_id: "provider-2" }),
+    }));
+    expect(response.status).toBe(200);
+    expect(mocks.parseSettingsUpdateBody).toHaveBeenCalledWith(expect.objectContaining({
+      matcher_model: "backup", matcher_provider_id: "provider-2", matcher_fallback_enabled: false,
+    }));
+    expect(mocks.parseSettingsUpdateBody.mock.calls[0][0].job_analysis_fallback_enabled).toBe(inheritsPrimary ? false : undefined);
+  });
+
   it("validates a configured fallback and reconciles its own reasoning effort", async () => {
     const response = await PATCH(new Request("http://localhost/api/settings", {
       method: "PATCH", headers: { "Content-Type": "application/json" },

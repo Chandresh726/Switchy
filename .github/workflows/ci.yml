@@ -109,6 +109,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm cli:build
+      - run: pnpm test:integration tests/integration/backend/cli-update-rollback.test.ts
       - run: pnpm build
       - run: pnpm runtime:package
         env:

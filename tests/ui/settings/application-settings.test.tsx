@@ -12,7 +12,7 @@ vi.mock("@/lib/api/clients/lifecycle", () => ({
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 
 const initial = {
-  supported: true, startupSupported: true,
+  supported: true, startupSupported: true, keepAwakeSupported: true, managerRunning: true,
   preferences: { startAtLogin: false, openAtLogin: false, automaticUpdates: false, consented: false, running: true, port: 6767 },
   update: { phase: "idle", latestVersion: null, lastCheckedAt: null, message: null, failedVersion: null },
 };
@@ -28,15 +28,13 @@ beforeEach(() => {
 
 it("keeps all four toggles in one card and saves them independently", async () => {
   renderSettings();
-  const startup = await screen.findByRole("switch", { name: "Start Switchy on startup" });
+  const startup = await screen.findByRole("switch", { name: "Start Switchy at sign-in" });
   await waitFor(() => expect(startup.hasAttribute("disabled")).toBe(false));
   expect(screen.getAllByRole("switch")).toHaveLength(4);
-  expect(screen.getByText("Display can sleep. Closing the lid still sleeps.")).toBeTruthy();
-  expect(screen.getByText("Run after restarting your laptop.")).toBeTruthy();
-  expect(screen.getByText("Open your browser when Switchy starts automatically.")).toBeTruthy();
-  expect(screen.getByText("Update when work finishes and Switchy tabs are closed.")).toBeTruthy();
-  const badge = screen.getByText("macOS");
-  expect(badge.parentElement?.querySelector("label")?.textContent).toBe("Keep awake while scraping or matching");
+  expect(screen.getByText(/Prevents idle sleep during work/)).toBeTruthy();
+  expect(screen.getByText(/computer running Switchy/)).toBeTruthy();
+  expect(screen.getByText("Enable Start Switchy at sign-in first.")).toBeTruthy();
+  expect(screen.getByText(/Check every 30 minutes/)).toBeTruthy();
   fireEvent.click(screen.getByRole("switch", { name: "Keep awake while scraping or matching" }));
   expect(mocks.keepAwake).toHaveBeenCalledWith(true);
   fireEvent.click(startup);
@@ -51,9 +49,16 @@ it("keeps all four toggles in one card and saves them independently", async () =
 it("keeps the power toggle usable while lifecycle controls are disabled in development", async () => {
   mocks.status.mockResolvedValue({ ...initial, supported: false, startupSupported: false });
   renderSettings();
-  await screen.findByText("Startup, power & updates");
-  expect(screen.getByRole("switch", { name: "Keep awake while scraping or matching" }).hasAttribute("disabled")).toBe(false);
-  for (const name of ["Start Switchy on startup", "Open Switchy on startup", "Install updates automatically"]) {
+  await waitFor(() => expect(screen.getByRole("switch", { name: "Keep awake while scraping or matching" }).hasAttribute("disabled")).toBe(false));
+  for (const name of ["Start Switchy at sign-in", "Open Switchy at sign-in", "Install updates automatically"]) {
     expect(screen.getByRole("switch", { name }).hasAttribute("disabled")).toBe(true);
   }
+});
+
+it("only disables the power toggle when the host does not have a sleep inhibitor", async () => {
+  mocks.status.mockResolvedValue({ ...initial, keepAwakeSupported: false });
+  renderSettings();
+  expect(await screen.findByText("Sleep protection is unavailable on this host.")).toBeTruthy();
+  expect(screen.getByRole("switch", { name: "Keep awake while scraping or matching" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("switch", { name: "Install updates automatically" }).hasAttribute("disabled")).toBe(false);
 });

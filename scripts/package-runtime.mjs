@@ -275,6 +275,26 @@ if (target.startsWith("darwin-")) {
     projectDirectory,
   });
 }
+if (target === "win32-x64") {
+  const vswhere = path.join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)",
+    "Microsoft Visual Studio/Installer/vswhere.exe");
+  const visualStudio = spawnSync(vswhere, [
+    "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+    "-property", "installationPath",
+  ], { encoding: "utf8", windowsHide: true });
+  const installation = visualStudio.stdout?.trim();
+  if (visualStudio.status !== 0 || !installation) {
+    throw new Error("Packaging the Windows sleep inhibitor requires Visual Studio C++ build tools");
+  }
+  const developerPrompt = path.join(installation, "Common7/Tools/VsDevCmd.bat");
+  const source = path.join(projectDirectory, "native/windows/sleep-inhibitor.c");
+  const executable = path.join(runtimeDirectory, "bin/switchy-sleep-inhibitor.exe");
+  const result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c",
+    `""${developerPrompt}" -no_logo -arch=x64 && cl.exe /nologo /O2 /MT /W4 /WX /Fo"${executable}.obj" /Fe"${executable}" "${source}""`,
+  ], { windowsVerbatimArguments: true, stdio: "inherit" });
+  if (result.status !== 0) throw new Error("Could not build the Windows sleep inhibitor");
+  await rm(`${executable}.obj`, { force: true });
+}
 await build({
   entryPoints: [path.join(projectDirectory, "scripts", "migrate-database.ts")],
   outfile: path.join(runtimeDirectory, "bin", "migrate.cjs"),

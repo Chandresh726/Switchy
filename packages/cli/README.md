@@ -24,9 +24,14 @@ headless helper that Switchy launches when notification permission is
 requested; users do not install or open a separate application. On Linux and
 Windows the settings page reports notifications as unavailable.
 
-The installed app supports optional startup on macOS and automatic updates.
-Enable them in Settings. `switchy stop` pauses background restarts until the
-next explicit start or an enabled startup at login.
+The installed app supports optional startup at sign-in on macOS, Windows, and
+Linux with a systemd user session. It can check for updates every 30 minutes
+and automatically install patch and minor releases when work is idle. Enable
+these options in Settings. `switchy stop` pauses background restarts until the
+next explicit start or an enabled startup at sign-in.
+
+Activity-based sleep protection is available on macOS and packaged Windows
+installs. It does not change the host's power or lid settings.
 
 Use `restart`, `status --json`, or the read-only `doctor` command for diagnostics.
 `update --check` checks availability, `update --download` stages a release, and

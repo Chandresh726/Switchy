@@ -5,7 +5,7 @@ import path from "node:path";
 import { reconcileRuntime } from "./controller.js";
 import { readJsonFile, removeFile, withDirectoryLock, writeJsonFileAtomic } from "./files.js";
 import type { LifecyclePreferences } from "./lifecycle-state.js";
-import { compareVersions, lifecycleFiles, nextUpdateRequest, readPreferences, readUpdateState, saveUpdateState } from "./lifecycle-state.js";
+import { compareVersions, enqueueUpdateRequest, lifecycleFiles, nextUpdateRequest, readPreferences, readUpdateState, saveUpdateState } from "./lifecycle-state.js";
 import { ensureSwitchyDirectories, getSwitchyPaths } from "./paths.js";
 import { setRunningPreference } from "./preferences.js";
 import { getRunningProcess } from "./process-manager.js";
@@ -14,20 +14,29 @@ import { installHost, setStartupRegistration, startHost } from "./startup.js";
 import type { CurrentVersionRecord, SwitchyPaths } from "./types.js";
 import { downloadUpdate, installUpdate } from "./updater.js";
 
+const UPDATE_CHECK_INTERVAL_MS = 30 * 60_000;
+
 export async function configureLifecycle(paths: SwitchyPaths, changes: Partial<LifecyclePreferences>): Promise<void> {
-  await withDirectoryLock(lifecycleFiles(paths).preferencesLock, async () => {
+  const checkForUpdates = await withDirectoryLock(lifecycleFiles(paths).preferencesLock, async () => {
     const running = await getRunningProcess(paths);
-    const preferences = { ...await readPreferences(paths), ...changes,
+    const previous = await readPreferences(paths);
+    const preferences = { ...previous, ...changes,
       ...(running ? { port: running.record.port } : {}) };
 
     const current = await readJsonFile<CurrentVersionRecord>(paths.currentVersion);
     if (!current || !await installHost(paths, path.join(paths.versions, current.version))) {
       throw new Error("Install a Switchy release with startup support first");
     }
-    await setStartupRegistration(paths, preferences.startAtLogin);
+    if (changes.startAtLogin !== undefined) await setStartupRegistration(paths, preferences.startAtLogin);
     await writeJsonFileAtomic(lifecycleFiles(paths).preferences, preferences);
+    return !previous.automaticUpdates && preferences.automaticUpdates;
   });
   await startHost(paths);
+  if (checkForUpdates) {
+    await enqueueUpdateRequest(paths, "check").catch((error) => {
+      console.warn("Switchy could not request an immediate update check:", error);
+    });
+  }
 }
 
 export async function lifecycleTick(login = false): Promise<boolean> {
@@ -44,7 +53,7 @@ export async function lifecycleTick(login = false): Promise<boolean> {
   const current = { version: record.version };
   if (login && preferences.openAtLogin) {
     const { openCommand } = await import("./open.js");
-    await openCommand();
+    await openCommand().catch((error) => console.warn("Switchy could not open the browser at sign-in:", error));
   }
   const queued = await nextUpdateRequest(paths);
   // Consume the legacy mailbox by renaming it first. A later writer cannot be
@@ -56,7 +65,9 @@ export async function lifecycleTick(login = false): Promise<boolean> {
     if (file) await removeFile(file);
   };
   const state = await readUpdateState(paths);
-  const due = !state.lastCheckedAt || Date.now() - Date.parse(state.lastCheckedAt) >= 6 * 60 * 60_000;
+  const lastCheckedAt = state.lastCheckedAt ? Date.parse(state.lastCheckedAt) : NaN;
+  const age = Date.now() - lastCheckedAt;
+  const due = !Number.isFinite(age) || age < 0 || age >= UPDATE_CHECK_INTERVAL_MS;
   try {
     let latest = request?.version ?? state.latestVersion;
     if (request?.action === "check" || (request && !latest) || (preferences.automaticUpdates && due && !request?.version)) {

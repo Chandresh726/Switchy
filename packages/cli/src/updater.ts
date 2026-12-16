@@ -34,21 +34,6 @@ async function applicationIsIdle(paths: SwitchyPaths): Promise<boolean> {
   return result.idle === true;
 }
 
-export async function browsersAreOpen(paths: SwitchyPaths): Promise<boolean> {
-  const directory = lifecycleFiles(paths).browser;
-  const files = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  });
-  for (const file of files) {
-    const filePath = path.join(directory, file);
-    const info = await stat(filePath).catch(() => null);
-    if (info && Date.now() - info.mtimeMs < 90_000) return true;
-    await rm(filePath, { force: true });
-  }
-  return false;
-}
-
 async function assertNoOtherRuntimes(paths: SwitchyPaths): Promise<void> {
   const directory = path.join(paths.runtime, "coordination");
   const files = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -167,8 +152,8 @@ export async function installUpdate(paths: SwitchyPaths, version: string, manual
     if (!manual && !preferences.automaticUpdates) return false;
     // Prepare while the app is in use; only activation needs an idle app.
     const directory = await prepareUpdate(paths, version);
-    if (!await applicationIsIdle(paths) || (!manual && await browsersAreOpen(paths))) {
-      await saveUpdateState(paths, { phase: "waiting", message: "Waiting for active work to finish and Switchy tabs to close." });
+    if (!await applicationIsIdle(paths)) {
+      await saveUpdateState(paths, { phase: "waiting", message: "Waiting for active work to finish." });
       return false;
     }
     return withDirectoryLock(paths.startLock, async () => {
@@ -177,7 +162,7 @@ export async function installUpdate(paths: SwitchyPaths, version: string, manual
       if (selected && compareVersions(version, selected.version) <= 0) return false;
       const latestPreferences = await readPreferences(paths);
       if ((preferences.stopToken !== latestPreferences.stopToken || (preferences.running && !latestPreferences.running))
-        || (!manual && (!latestPreferences.automaticUpdates || await browsersAreOpen(paths)))) return false;
+        || (!manual && !latestPreferences.automaticUpdates)) return false;
       return activateRuntime(paths, directory, version, selected, options);
     });
   });

@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { LifecycleListener } from "@/components/runtime/lifecycle-listener";
@@ -40,5 +40,16 @@ it("serializes requests when an install arrives during a heartbeat", async () =>
   await act(async () => { finish({ version: APP_VERSION, updating: true }); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   expect(mocks.heartbeat).toHaveBeenCalledTimes(2);
+  view.unmount();
+});
+
+it("offers reload without discarding an open browser edit after an automatic upgrade", async () => {
+  const view = render(<><LifecycleListener /><input aria-label="Draft" /></>);
+  await act(async () => {});
+  fireEvent.input(screen.getByRole("textbox", { name: "Draft" }), { target: { value: "unsaved" } });
+  mocks.heartbeat.mockResolvedValue({ version: "0.0.1", updating: false });
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(screen.getByRole("button", { name: "Reload when ready" })).toBeTruthy();
+  expect(screen.getByDisplayValue("unsaved")).toBeTruthy();
   view.unmount();
 });

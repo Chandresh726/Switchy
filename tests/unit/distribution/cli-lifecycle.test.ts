@@ -56,6 +56,15 @@ it("does not automatically install major releases", async () => {
   expect(mocks.update).not.toHaveBeenCalled();
 });
 
+it("checks for a patch after thirty minutes and installs without a manual request", async () => {
+  await writeJsonFileAtomic(lifecycleFiles(paths).preferences, { ...await readPreferences(paths), automaticUpdates: true });
+  await writeJsonFileAtomic(lifecycleFiles(paths).state, { lastCheckedAt: new Date(Date.now() - 31 * 60_000).toISOString() });
+  mocks.latest.mockResolvedValue("1.9.1");
+  await lifecycleTick();
+  expect(mocks.latest).toHaveBeenCalledOnce();
+  expect(mocks.update).toHaveBeenCalledWith(paths, "1.9.1", false);
+});
+
 it("does not keep retrying a failed release automatically", async () => {
   await writeJsonFileAtomic(lifecycleFiles(paths).preferences, { ...await readPreferences(paths), automaticUpdates: true });
   await writeJsonFileAtomic(lifecycleFiles(paths).state, { phase: "failed", latestVersion: "1.10.0", failedVersion: "1.10.0", lastCheckedAt: new Date().toISOString() });

@@ -157,7 +157,8 @@ export async function apiJsonMutation<
   requestSchema: TRequestSchema,
   body: z.input<TRequestSchema>,
   responseSchema: TResponseSchema,
-  fallbackErrorMessage: string
+  fallbackErrorMessage: string,
+  options?: Pick<RequestInit, "keepalive">
 ): Promise<z.infer<TResponseSchema>> {
   const parsedBody = requestSchema.parse(body);
   return apiRequest(
@@ -169,6 +170,7 @@ export async function apiJsonMutation<
         ...APP_REQUEST_HEADERS,
       },
       body: JSON.stringify(parsedBody),
+      ...options,
     },
     responseSchema,
     fallbackErrorMessage

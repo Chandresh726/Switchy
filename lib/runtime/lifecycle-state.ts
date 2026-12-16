@@ -53,7 +53,6 @@ export function lifecycleFiles(paths: LifecyclePaths) {
     state: path.join(paths.runtime, "update-state.json"),
     transaction: path.join(paths.runtime, "update-transaction.json"),
     maintenance: path.join(paths.runtime, "update-maintenance.json"),
-    browser: path.join(paths.runtime, "browser-heartbeats"),
     request: path.join(paths.runtime, "update-request.json"),
     requests: path.join(paths.runtime, "update-requests"),
     updateLock: path.join(paths.runtime, "update.lock"),

@@ -84,24 +84,38 @@ export const getSettings = () => getSettingsWithDefaults();
 
 export async function updateSettings(input: SettingsUpdateInput, context: ApiRequestContext) {
   const current = await getSettingsWithDefaults();
+  const proposed = { ...input };
   const merged = { ...current, ...input };
   for (const stage of ["job_analysis", "matcher"] as const) {
-    const relatedKeys = [`${stage}_fallback_enabled`, `${stage}_fallback_provider_id`, `${stage}_fallback_model`, `${stage}_fallback_reasoning_effort`, `${stage}_provider_id`, `${stage}_model`];
-    if (!relatedKeys.some((key) => key in input)) continue;
-    if (String(merged[`${stage}_fallback_enabled`]) !== "true") continue;
+    const enabledKey = `${stage}_fallback_enabled` as const;
+    const fallbackChanged = [enabledKey, `${stage}_fallback_provider_id`, `${stage}_fallback_model`, `${stage}_fallback_reasoning_effort`]
+      .some((key) => key in input);
+    const primaryChanged = `${stage}_provider_id` in input || `${stage}_model` in input || (
+      stage === "job_analysis" && (
+        (!merged.job_analysis_provider_id && "matcher_provider_id" in input) ||
+        (!merged.job_analysis_model && "matcher_model" in input)
+      )
+    );
+    if ((!fallbackChanged && !primaryChanged) || String(merged[enabledKey]) !== "true") continue;
     const provider = String(merged[`${stage}_fallback_provider_id`] ?? "").trim();
     const model = String(merged[`${stage}_fallback_model`] ?? "").trim();
-    if (!provider || !model) throw new ValidationError("Choose a provider and model before enabling fallback", "invalid_request");
     const primaryProvider = merged[`${stage}_provider_id`] || merged.matcher_provider_id;
     const primaryModel = merged[`${stage}_model`] || merged.matcher_model;
     if (provider === primaryProvider && model === primaryModel) {
-      throw new ValidationError("Fallback must use a different provider or model", "invalid_request");
+      if (fallbackChanged) throw new ValidationError("Fallback must use a different provider or model", "invalid_request");
+      // A former fallback can become the primary. Preserve its saved
+      // definition, but do not retry the same model as its own fallback.
+      proposed[enabledKey] = false;
+      continue;
     }
-    if (!(await getCachedProviderModelDefinition(provider, model))) {
-      throw new ValidationError("Refresh the fallback provider's model catalog before enabling fallback", "invalid_request");
+    if (fallbackChanged) {
+      if (!provider || !model) throw new ValidationError("Choose a provider and model before enabling fallback", "invalid_request");
+      if (!(await getCachedProviderModelDefinition(provider, model))) {
+        throw new ValidationError("Refresh the fallback provider's model catalog before enabling fallback", "invalid_request");
+      }
     }
   }
-  const reconciled = await reconcileReasoningSettings(input, current);
+  const reconciled = await reconcileReasoningSettings(proposed, current);
   const aiPayload = pickAISettings(reconciled);
   if (Object.keys(aiPayload).length > 0) AISettingsUpdateSchema.parse(aiPayload);
   const { updates, cronUpdated, enabledChanged, newEnabledValue, keepAwakeChanged = false } = parseSettingsUpdateBody(reconciled);

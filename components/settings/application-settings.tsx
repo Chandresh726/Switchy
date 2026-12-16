@@ -6,7 +6,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Power } from "lucide-react";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -39,26 +38,26 @@ export const ApplicationSettings = ({ keepDeviceAwake, onKeepDeviceAwakeChange }
   const rows = [
     {
       id: "keep-device-awake", label: "Keep awake while scraping or matching",
-      checked: keepDeviceAwake, disabled: false,
+      checked: data?.keepAwakeSupported === true && keepDeviceAwake,
+      disabled: data?.keepAwakeSupported !== true,
       onChange: onKeepDeviceAwakeChange,
-      description: "Display can sleep. Closing the lid still sleeps.",
-      macOSOnly: true,
+      description: "Prevents idle sleep during work. Display and lid settings still apply.",
     },
     {
-      id: "start-at-login", label: "Start Switchy on startup",
-      description: "Run after restarting your laptop.",
+      id: "start-at-login", label: "Start Switchy at sign-in",
+      description: "Start when you sign in on the computer running Switchy.",
       checked: preferences?.startAtLogin ?? false, disabled: disabled || !data?.startupSupported,
       onChange: (startAtLogin: boolean) => save.mutate({ startAtLogin }),
     },
     {
-      id: "open-at-login", label: "Open Switchy on startup",
-      description: "Open your browser when Switchy starts automatically.",
+      id: "open-at-login", label: "Open Switchy at sign-in",
+      description: "Open a browser on the host when Switchy starts automatically.",
       checked: preferences?.openAtLogin ?? false, disabled: disabled || !preferences?.startAtLogin,
       onChange: (openAtLogin: boolean) => save.mutate({ openAtLogin }),
     },
     {
       id: "automatic-updates", label: "Install updates automatically",
-      description: "Update when work finishes and Switchy tabs are closed.",
+      description: "Check every 30 minutes. Install and restart when Switchy has no active work.",
       checked: preferences?.automaticUpdates ?? false, disabled,
       onChange: (automaticUpdates: boolean) => save.mutate({ automaticUpdates }),
     },
@@ -76,19 +75,19 @@ export const ApplicationSettings = ({ keepDeviceAwake, onKeepDeviceAwakeChange }
         {rows.map((row) => {
           const disabledReason = !row.disabled ? undefined
             : !data ? "Loading settings…"
-              : !data.supported ? "Requires a packaged production build."
-                : !data.startupSupported ? "Automatic startup is supported on macOS."
-                  : row.id === "open-at-login" && !preferences?.startAtLogin
-                    ? "Enable Start Switchy on startup first." : undefined;
+              : row.id === "keep-device-awake" ? "Sleep protection is unavailable on this host."
+                : !data.supported ? "Requires an installed Switchy package."
+                  : row.id === "start-at-login" && !data.startupSupported ? "Start at sign-in is unavailable on this host."
+                    : row.id === "open-at-login" && !preferences?.startAtLogin
+                      ? "Enable Start Switchy at sign-in first." : undefined;
           return (
-            <div key={row.id} className="flex items-center justify-between gap-6" title={disabledReason}>
+            <div key={row.id} className="flex items-center justify-between gap-6">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <Label htmlFor={row.id} className="text-sm leading-5">{row.label}</Label>
-                  {row.macOSOnly && <Badge variant="secondary">macOS</Badge>}
                 </div>
                 <p id={`${row.id}-description`} className="text-xs text-muted-foreground">
-                  {row.description}
+                  {disabledReason ?? row.description}
                 </p>
               </div>
               <Switch
@@ -101,6 +100,11 @@ export const ApplicationSettings = ({ keepDeviceAwake, onKeepDeviceAwakeChange }
             </div>
           );
         })}
+        {data?.supported && data.managerRunning === false && (
+          <p className="text-xs text-muted-foreground">
+            The background manager is not running. Start Switchy normally to enable automatic updates.
+          </p>
+        )}
       </CardContent>
     </Card>
   );

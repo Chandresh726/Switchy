@@ -1,4 +1,5 @@
 import { serveLifecycle } from "./lifecycle-daemon.js";
+import { supportsStartupRegistration } from "../../../lib/runtime/startup-platform.js";
 import { configureLifecycle, lifecycleTick } from "./lifecycle-manager.js";
 import { readPreferences, readUpdateState } from "./lifecycle-state.js";
 import type { LifecyclePreferences } from "./lifecycle-state.js";
@@ -10,8 +11,8 @@ export async function prepareLifecycleHost(paths: SwitchyPaths, runtimeDirectory
   if (process.env.SWITCHY_DISABLE_LIFECYCLE === "1") return;
   if (!await installHost(paths, runtimeDirectory)) return;
   const preferences = await readPreferences(paths);
-  if (preferences.startAtLogin) await setStartupRegistration(paths, true);
   await startHost(paths);
+  if (preferences.startAtLogin && await supportsStartupRegistration()) await setStartupRegistration(paths, true);
 }
 
 export async function lifecycleCommand(action: string): Promise<void> {

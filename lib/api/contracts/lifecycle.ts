@@ -10,6 +10,9 @@ export const lifecyclePreferencesPatchSchema = z.object({
 
 export const lifecycleStatusSchema = z.object({
   supported: z.boolean(), startupSupported: z.boolean(),
+  keepAwakeSupported: z.boolean().optional(),
+  nativeNotificationsSupported: z.boolean().optional(),
+  managerRunning: z.boolean().optional(),
   preferences: z.object({ startAtLogin: z.boolean(), openAtLogin: z.boolean(),
     automaticUpdates: z.boolean(), running: z.boolean(), port: z.number().int() }),
   update: z.object({ phase: z.enum(["idle", "checking", "available", "downloading", "ready", "waiting", "installing", "failed"]),

@@ -1,9 +1,12 @@
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, copyFile, link, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+
+import { syncFile } from "../../../lib/runtime/atomic-file.js";
+import { supportsStartupRegistration } from "../../../lib/runtime/startup-platform.js";
 
 import { readJsonFile, withDirectoryLock, writeFileAtomic, writeJsonFileAtomic } from "./files.js";
 import { saveStartupEnvironment, runtimeEnvironment } from "./startup-environment.js";
@@ -39,8 +42,9 @@ export function startupPlist(paths: SwitchyPaths, executable = path.join(lifecyc
 const SUPERVISOR = `const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const root = process.env.SWITCHY_HOME;
+const root = process.env.SWITCHY_HOME || path.resolve(__dirname, '..', '..');
 let login = process.argv.includes('--login');
+const logFile = login && process.platform !== 'darwin' ? path.join(root, 'logs', 'lifecycle.log') : undefined;
 let child;
 let stopping = false;
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
@@ -55,9 +59,13 @@ function start() {
   const worker = path.join(root, 'app/versions', current.version, 'bin/lifecycle.cjs');
   if (!fs.existsSync(worker)) return;
   const metadata = JSON.parse(fs.readFileSync(path.join(root, 'app/host/node.json'), 'utf8'));
-  child = spawn(path.join(root, 'app/host', metadata.file), [worker, login ? 'serve-login' : 'serve'], {
-    env: { ...process.env, SWITCHY_HOME: root }, stdio: 'inherit', windowsHide: true
-  });
+  const log = logFile ? fs.openSync(logFile, 'a', 0o600) : undefined;
+  try {
+    child = spawn(path.join(root, 'app/host', metadata.file), [worker, login ? 'serve-login' : 'serve'], {
+      env: { ...process.env, SWITCHY_HOME: root }, stdio: log === undefined ? 'inherit' : ['ignore', log, log],
+      windowsHide: true
+    });
+  } finally { if (log !== undefined) fs.closeSync(log); }
   child.once('error', error => { console.error('Switchy lifecycle:', error.message); process.exitCode = 1; });
   child.once('exit', code => {
     child = undefined;
@@ -93,8 +101,7 @@ export async function installHost(paths: SwitchyPaths, runtimeDirectory: string)
       try {
         await copyFile(process.execPath, temporary);
         await chmod(temporary, 0o700);
-        const handle = await open(temporary, "r");
-        try { await handle.sync(); } finally { await handle.close(); }
+        await syncFile(temporary);
         await rename(temporary, node);
       } finally { await rm(temporary, { force: true }); }
     }
@@ -119,8 +126,8 @@ export async function installHost(paths: SwitchyPaths, runtimeDirectory: string)
 
 export async function startHost(paths: SwitchyPaths): Promise<void> {
   const host = lifecycleFiles(paths).host;
-  const log = await open(path.join(paths.logs, "lifecycle.log"), "a", 0o600);
   const node = await hostNode(paths);
+  const log = await open(path.join(paths.logs, "lifecycle.log"), "a", 0o600);
   const child = spawn(path.join(host, node.file),
     [path.join(host, "supervisor.cjs")], {
       detached: true, stdio: ["ignore", log.fd, log.fd], windowsHide: true,
@@ -134,10 +141,13 @@ export async function startHost(paths: SwitchyPaths): Promise<void> {
 }
 
 export async function setStartupRegistration(paths: SwitchyPaths, enabled: boolean): Promise<void> {
-  if (process.platform !== "darwin") {
-    if (enabled) throw new Error("Start at sign-in is currently supported on macOS");
+  if (!await supportsStartupRegistration()) {
+    if (enabled) throw new Error("Start at sign-in is unavailable on this host");
     return;
   }
+  if (process.platform === "win32") return setWindowsStartup(paths, enabled);
+  if (process.platform === "linux") return setSystemdStartup(paths, enabled);
+
   const file = path.join(os.homedir(), "Library/LaunchAgents", `${LABEL}.plist`);
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const existingRegistration = await readFile(file, "utf8").catch(() => "");
@@ -160,5 +170,98 @@ export async function setStartupRegistration(paths: SwitchyPaths, enabled: boole
   if (enabled) {
     const uid = process.getuid?.();
     if (uid !== undefined) await execute("/bin/launchctl", ["enable", `gui/${uid}/${LABEL}`]);
+  }
+}
+
+function startupId(paths: SwitchyPaths): string {
+  const root = process.platform === "win32" ? paths.root.toLowerCase() : paths.root;
+  return createHash("sha256").update(root).digest("hex").slice(0, 16);
+}
+
+function psString(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+async function setWindowsStartup(paths: SwitchyPaths, enabled: boolean): Promise<void> {
+  const id = startupId(paths);
+  const task = psString(`Switchy Lifecycle ${id}`);
+  const description = psString(`Switchy manages startup for installation ${id}`);
+  const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
+  const host = lifecycleFiles(paths).host;
+  let change = "if ($existing) { Unregister-ScheduledTask -TaskName $name -TaskPath '\\' -Confirm:$false }";
+  if (enabled) {
+    const node = path.join(host, (await hostNode(paths)).file);
+    // Keep the task window hidden and stay attached to the supervisor.
+    const launch = `& ${psString(node)} ${psString(path.join(host, "supervisor.cjs"))} --login; exit $LASTEXITCODE`;
+    const encodedLaunch = Buffer.from(launch, "utf16le").toString("base64");
+    change = `
+      $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+      $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+      $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+      $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+      $action = New-ScheduledTaskAction -Execute ${psString(powershell)} -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${encodedLaunch}' -WorkingDirectory ${psString(paths.root)}
+      Register-ScheduledTask -TaskName $name -Description $description -Principal $principal -Trigger $trigger -Settings $settings -Action $action -Force | Out-Null
+    `;
+  }
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    $name = ${task}
+    $description = ${description}
+    try {
+      $existing = Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\\' -and $_.TaskName -ceq $name }
+      if ($existing -and $existing.Description -cne $description) { throw 'Another application owns the Switchy startup task' }
+      ${change}
+    } catch {
+      [Console]::Error.WriteLine($_.Exception.Message)
+      exit 1
+    }
+  `;
+  try {
+    await execute(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+      Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, timeout: 15_000 });
+  } catch (error) {
+    const details = (error as { stderr?: string }).stderr?.trim();
+    throw new Error(`Could not change Windows start at sign-in${details ? `: ${details}` : ""}`, { cause: error });
+  }
+}
+
+function systemdString(value: string): string {
+  return JSON.stringify(value.replaceAll("%", "%%"));
+}
+
+async function setSystemdStartup(paths: SwitchyPaths, enabled: boolean): Promise<void> {
+  const config = process.env.XDG_CONFIG_HOME;
+  const directory = path.join(config && path.isAbsolute(config) ? config : path.join(os.homedir(), ".config"), "systemd/user");
+  const unit = `switchy-lifecycle-${startupId(paths)}.service`;
+  const file = path.join(directory, unit);
+  const marker = "# Managed by Switchy\n";
+  const existing = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (existing && !existing.startsWith(marker)) throw new Error("Another application owns the Switchy startup unit");
+  if (!enabled && !existing) return;
+
+  if (enabled) {
+    const host = lifecycleFiles(paths).host;
+    const executable = path.join(host, (await hostNode(paths)).file);
+    await mkdir(directory, { recursive: true });
+    await writeFileAtomic(file, `${marker}[Unit]
+Description=Switchy lifecycle supervisor
+
+[Service]
+ExecStart=:${systemdString(executable)} ${systemdString(path.join(host, "supervisor.cjs"))} --login
+Restart=on-failure
+RestartSec=30s
+
+[Install]
+WantedBy=default.target
+`);
+    await execute("systemctl", ["--user", "enable", unit], { timeout: 10_000 });
+  } else {
+    await execute("systemctl", ["--user", "disable", unit], { timeout: 10_000 });
+    await rm(file);
+    await execute("systemctl", ["--user", "daemon-reload"], { timeout: 10_000 });
   }
 }

@@ -17,6 +17,28 @@ interface LockOwner {
   startedAt?: string | number;
 }
 
+async function readLockOwner(directory: string, name: string): Promise<LockOwner | null> {
+  return readFile(path.join(directory, name), "utf8")
+    .then((value) => JSON.parse(value) as LockOwner)
+    .catch(() => null);
+}
+
+function isValidOwner(owner: LockOwner | null): owner is LockOwner {
+  return !!owner && Number.isInteger(owner.pid) && owner.pid > 0;
+}
+
+export async function isDirectoryLockHeld(directory: string): Promise<boolean> {
+  const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const name of names.filter((name) => OWNER_FILE.test(name))) {
+    const owner = await readLockOwner(directory, name);
+    if (isValidOwner(owner) && !predatesCurrentBoot(owner.startedAt) && processIsAlive(owner.pid)) return true;
+  }
+  return false;
+}
+
 export class LockBusyError extends Error {}
 
 async function removeEmptyDirectory(directory: string): Promise<void> {
@@ -35,11 +57,8 @@ async function reclaimStaleLock(lockPath: string): Promise<void> {
   for (const name of names) {
     if (!OWNER_FILE.test(name)) continue;
     const ownerPath = path.join(lockPath, name);
-    const owner = await readFile(ownerPath, "utf8")
-      .then((value) => JSON.parse(value) as LockOwner)
-      .catch(() => null);
-    const valid = owner && Number.isInteger(owner.pid) && owner.pid > 0;
-    const stale = valid
+    const owner = await readLockOwner(lockPath, name);
+    const stale = isValidOwner(owner)
       ? !processIsAlive(owner.pid) || predatesCurrentBoot(owner.startedAt)
       : lockStats && Date.now() - lockStats.mtimeMs > INVALID_LOCK_GRACE_MS;
     if (stale) await unlink(ownerPath).catch((error: NodeJS.ErrnoException) => {

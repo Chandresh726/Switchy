@@ -1,10 +1,9 @@
-import type { ReactNode } from "react";
-
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import SettingsPage from "@/app/(dashboard)/settings/page";
+import type { MatcherSectionProps } from "@/components/settings/matcher-section";
 import { APIClientError } from "@/lib/api/errors";
 import { settingsResponseSchema } from "@/lib/api/contracts/settings";
 
@@ -14,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getProviderModels: vi.fn(),
   getProviders: vi.fn(),
   patchSettings: vi.fn(),
+  queueUnmatchedJobs: vi.fn(),
   updateProvider: vi.fn(),
   updateProviderApiKey: vi.fn(),
   toastError: vi.fn(),
@@ -46,7 +46,7 @@ vi.mock("@/lib/api/clients/providers", () => ({
 }));
 vi.mock("@/lib/api/clients/lifecycle", () => ({
   getLifecycleStatus: vi.fn().mockResolvedValue({
-    supported: false, startupSupported: false,
+    supported: false, startupSupported: false, keepAwakeSupported: true,
     preferences: { startAtLogin: false, openAtLogin: false, automaticUpdates: false, consented: false, running: true, port: 6767 },
     update: { phase: "idle", latestVersion: null, lastCheckedAt: null, message: null, failedVersion: null, downloadedVersion: null },
   }),
@@ -69,7 +69,7 @@ vi.mock("@/lib/api/clients/health", () => ({
 vi.mock("@/lib/api/clients/runtime", () => ({
   getMatchSession: vi.fn(),
   getUnmatchedJobsCount: vi.fn().mockResolvedValue({ count: 0, days: 5 }),
-  queueUnmatchedJobs: vi.fn(),
+  queueUnmatchedJobs: mocks.queueUnmatchedJobs,
 }));
 vi.mock("@/lib/api/clients/jobs", () => ({
   clearJobMatchData: vi.fn(),
@@ -77,7 +77,18 @@ vi.mock("@/lib/api/clients/jobs", () => ({
 }));
 vi.mock("@/lib/api/clients/ai", () => ({ clearAllAIContent: vi.fn() }));
 
-vi.mock("@/components/settings/matcher-section", () => ({ MatcherSection: ({ fallbackSettings }: { fallbackSettings?: ReactNode }) => <div><span>Matcher</span>{fallbackSettings}</div> }));
+vi.mock("@/components/settings/matcher-section", () => ({
+  MatcherSection: ({ fallbackSettings, matcherModel, models, onMatcherModelChange, onMatchUnmatched }: MatcherSectionProps) => (
+    <div>
+      <span>Matcher</span>
+      <span>Current final match: {matcherModel}</span>
+      {fallbackSettings}
+      <button type="button" disabled={!models.some(({ modelId }) => modelId === "backup-model")}
+        onClick={() => onMatcherModelChange("backup-model")}>Set final match model</button>
+      <button type="button" onClick={() => onMatchUnmatched(5)}>Start matching</button>
+    </div>
+  ),
+}));
 vi.mock("@/components/settings/danger-zone", () => ({ DangerZone: () => <div>Danger zone</div> }));
 vi.mock("@/components/settings/resume-parser-section", () => ({ ResumeParserSection: () => <div>Resume parser</div> }));
 vi.mock("@/components/settings/notifications-section", () => ({ NotificationsSection: () => <div>Notifications</div> }));
@@ -175,6 +186,22 @@ function renderSettings() {
   );
 }
 
+function settingsWithMatchingModels(overrides: Partial<typeof settings> = {}) {
+  const current = { ...settings, job_analysis_provider_id: "provider-1", job_analysis_model: "primary-model", job_analysis_reasoning_effort: "",
+    matcher_provider_id: "provider-1", matcher_model: "primary-model", matcher_reasoning_effort: "",
+    resume_parser_provider_id: "provider-1", resume_parser_model: "primary-model", resume_parser_reasoning_effort: "",
+    ai_writing_provider_id: "provider-1", ai_writing_model: "primary-model", ai_writing_reasoning_effort: "",
+    matcher_fallback_provider_id: "provider-1", matcher_fallback_model: "backup-model", matcher_fallback_reasoning_effort: "", ...overrides };
+  mocks.getSettings.mockResolvedValue(current);
+  mocks.getProviders.mockResolvedValue([{ id: "provider-1", provider: "openai", kind: "api_key", isActive: true,
+    hasApiKey: true, selectable: true, createdAt: null, updatedAt: null }]);
+  mocks.getProviderModels.mockResolvedValue({ providerId: "provider-1", provider: "openai", isStale: false,
+    fetchedAt: "2026-11-13T00:00:00Z", source: "live", models: ["primary-model", "backup-model"].map((modelId) => ({
+      modelId, label: modelId, description: "", supportsReasoning: false, reasoningControl: { kind: "provider_default" },
+    })) });
+  return current;
+}
+
 describe("settings failure recovery", () => {
   it("orders scraper, notifications, resume, and startup settings and saves its power toggle independently", async () => {
     mocks.getSettings.mockResolvedValue({ ...settings, scraper_keep_device_awake: "false" });
@@ -189,6 +216,7 @@ describe("settings failure recovery", () => {
     expect(scraper.compareDocumentPosition(notifications) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(notifications.compareDocumentPosition(resume) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(resume.compareDocumentPosition(application) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
     fireEvent.click(toggle);
     await waitFor(() => expect(mocks.patchSettings).toHaveBeenCalledWith({ scraper_keep_device_awake: true }));
   });
@@ -198,6 +226,7 @@ describe("settings failure recovery", () => {
     mocks.getProviderModels.mockReset();
     mocks.getProviders.mockReset();
     mocks.patchSettings.mockReset();
+    mocks.queueUnmatchedJobs.mockReset();
     mocks.updateProvider.mockReset();
     mocks.updateProviderApiKey.mockReset();
     mocks.toastError.mockReset();
@@ -269,33 +298,58 @@ describe("settings failure recovery", () => {
     expect(screen.queryByText("codex_cli:checking")).toBeNull();
   });
 
-  it("autosaves fallback edits with the matching engine settings", async () => {
-    const current = { ...settings, job_analysis_provider_id: "provider-1", job_analysis_model: "primary-model", job_analysis_reasoning_effort: "",
-      matcher_provider_id: "provider-1", matcher_model: "primary-model", matcher_reasoning_effort: "",
-      resume_parser_provider_id: "provider-1", resume_parser_model: "primary-model", resume_parser_reasoning_effort: "",
-      ai_writing_provider_id: "provider-1", ai_writing_model: "primary-model", ai_writing_reasoning_effort: "",
-      matcher_fallback_provider_id: "provider-1", matcher_fallback_model: "backup-model", matcher_fallback_reasoning_effort: "" };
-    mocks.getSettings.mockResolvedValue(current);
+  it("autosaves fallback edits without rewriting the existing primary", async () => {
+    const current = settingsWithMatchingModels();
     mocks.patchSettings.mockImplementation(async (updates) => ({ ...current, ...updates }));
-    mocks.getProviders.mockResolvedValue([{ id: "provider-1", provider: "openai", kind: "api_key", isActive: true,
-      hasApiKey: true, selectable: true, createdAt: null, updatedAt: null }]);
-    mocks.getProviderModels.mockResolvedValue({ providerId: "provider-1", provider: "openai", isStale: false,
-      fetchedAt: "2026-11-13T00:00:00Z", source: "live", models: ["primary-model", "backup-model"].map((modelId) => ({
-        modelId, label: modelId, description: "", supportsReasoning: false, reasoningControl: { kind: "provider_default" },
-      })) });
     renderSettings();
     Element.prototype.scrollIntoView = vi.fn();
     fireEvent.click(await screen.findByRole("combobox", { name: "Final match fallback model" }));
     fireEvent.click(await screen.findByRole("option", { name: "backup-model" }));
-    await waitFor(() => expect(mocks.patchSettings).toHaveBeenCalledWith(expect.objectContaining({
-      matcher_model: "primary-model", matcher_fallback_enabled: "true", matcher_fallback_model: "backup-model",
-    })));
+    await waitFor(() => expect(mocks.patchSettings).toHaveBeenCalledWith({
+      matcher_fallback_enabled: "true", matcher_fallback_model: "backup-model", matcher_fallback_reasoning_effort: "",
+    }, { keepalive: true }));
     fireEvent.click(screen.getByRole("combobox", { name: "Final match fallback model" }));
     fireEvent.click(await screen.findByRole("option", { name: "None" }));
-    await waitFor(() => expect(mocks.patchSettings).toHaveBeenCalledWith(expect.objectContaining({
+    await waitFor(() => expect(mocks.patchSettings).toHaveBeenCalledWith({
       matcher_fallback_enabled: "false", matcher_fallback_model: "", matcher_fallback_reasoning_effort: "",
-    })));
+    }, { keepalive: true }));
     expect(screen.queryByRole("button", { name: /save.*fallback/i })).toBeNull();
+  });
+
+  it("autosaves a promoted fallback and waits for the save before queuing a match", async () => {
+    const current = settingsWithMatchingModels({ matcher_fallback_enabled: "true" });
+    const saving = Promise.withResolvers<typeof current>();
+    mocks.patchSettings.mockReturnValue(saving.promise);
+    mocks.queueUnmatchedJobs.mockResolvedValue({ total: 1 });
+    const view = renderSettings();
+    const selector = await screen.findByRole("button", { name: "Set final match model" });
+    await waitFor(() => expect(selector.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(selector);
+    fireEvent.click(screen.getByRole("button", { name: "Start matching" }));
+    await waitFor(() => expect(mocks.patchSettings).toHaveBeenCalledExactlyOnceWith({
+      matcher_model: "backup-model", matcher_provider_id: "provider-1", matcher_reasoning_effort: "",
+    }, { keepalive: true }));
+    expect(mocks.queueUnmatchedJobs).not.toHaveBeenCalled();
+
+    const saved = { ...current, matcher_model: "backup-model", matcher_fallback_enabled: "false" };
+    mocks.getSettings.mockResolvedValue(saved);
+    await act(async () => saving.resolve(saved));
+    await waitFor(() => expect(mocks.queueUnmatchedJobs).toHaveBeenCalledExactlyOnceWith(5));
+    view.unmount();
+    renderSettings();
+    expect(await screen.findByText("Current final match: backup-model")).toBeTruthy();
+  });
+
+  it("saves the selected match model even if the saved analysis model is missing from its catalog", async () => {
+    const current = settingsWithMatchingModels({ job_analysis_model: "retired-analysis-model" });
+    mocks.patchSettings.mockImplementation(async (updates) => ({ ...current, ...updates }));
+    renderSettings();
+    const selector = await screen.findByRole("button", { name: "Set final match model" });
+    await waitFor(() => expect(selector.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(selector);
+    await waitFor(() => expect(mocks.patchSettings).toHaveBeenCalledExactlyOnceWith({
+      matcher_model: "backup-model", matcher_provider_id: "provider-1", matcher_reasoning_effort: "",
+    }, { keepalive: true }));
   });
 
   it("preserves the null signal when removing a provider credential", async () => {

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NotificationsSection } from "@/components/settings/notifications-section";
 
 const mocks = vi.hoisted(() => ({
+  getLifecycleStatus: vi.fn(),
   getNativeNotificationPermission: vi.fn(),
   getNotificationHistory: vi.fn(),
   openNativeNotificationSettings: vi.fn(),
@@ -15,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
 }));
+
+vi.mock("@/lib/api/clients/lifecycle", () => ({ getLifecycleStatus: mocks.getLifecycleStatus }));
 
 vi.mock("sonner", () => ({
   toast: {
@@ -50,6 +53,7 @@ function renderNotifications(enabled = false) {
 describe("NotificationsSection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getLifecycleStatus.mockResolvedValue({ nativeNotificationsSupported: true });
     mocks.getNativeNotificationPermission.mockResolvedValue({
       success: true,
       permission: "not_determined",
@@ -68,6 +72,7 @@ describe("NotificationsSection", () => {
 
   it("prepares native delivery before enabling notifications", async () => {
     renderNotifications();
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Enable job match notifications" }).hasAttribute("disabled")).toBe(false));
     expect(mocks.getNativeNotificationPermission).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("switch", { name: "Enable job match notifications" }));
 
@@ -82,6 +87,7 @@ describe("NotificationsSection", () => {
     });
 
     renderNotifications();
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Enable job match notifications" }).hasAttribute("disabled")).toBe(false));
     fireEvent.click(screen.getByRole("switch", { name: "Enable job match notifications" }));
 
     expect(await screen.findByText("Notifications are blocked")).toBeTruthy();
@@ -92,6 +98,16 @@ describe("NotificationsSection", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
     await waitFor(() => expect(mocks.openNativeNotificationSettings).toHaveBeenCalledOnce());
+  });
+
+  it("disables a migrated opt-in when the host does not support notifications", async () => {
+    mocks.getLifecycleStatus.mockResolvedValue({ nativeNotificationsSupported: false });
+    renderNotifications(true);
+    expect(await screen.findByText(/available only when Switchy runs on macOS/)).toBeTruthy();
+    const toggle = screen.getByRole("switch", { name: "Enable job match notifications" });
+    expect(toggle.hasAttribute("disabled")).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(mocks.getNativeNotificationPermission).not.toHaveBeenCalled();
   });
 
   it("lets an existing opt-in finish native permission setup", async () => {

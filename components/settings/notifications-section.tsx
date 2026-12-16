@@ -19,6 +19,7 @@ import {
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { getLifecycleStatus } from "@/lib/api/clients/lifecycle";
 import {
   getNativeNotificationPermission,
   getNotificationHistory,
@@ -48,10 +49,14 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
     setSelectedThreshold(String(threshold));
   }
 
+  const host = useQuery({ queryKey: queryKeys.runtime.lifecycle(), queryFn: getLifecycleStatus });
+  const unsupported = host.data?.nativeNotificationsSupported === false;
+  const canConfigure = host.data?.nativeNotificationsSupported === true;
+  const alertsEnabled = canConfigure && enabled;
   const permissionQuery = useQuery({
     queryKey: queryKeys.notifications.permission(),
     queryFn: getNativeNotificationPermission,
-    enabled,
+    enabled: alertsEnabled,
     staleTime: 10_000,
   });
   const permission = permissionQuery.data?.permission;
@@ -110,9 +115,9 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
     ),
   });
 
-  const permissionBlocked = permission === "denied";
-  const permissionUnavailable = permission === "unavailable";
-  const permissionNeedsRequest = enabled && permission === "not_determined";
+  const permissionBlocked = canConfigure && permission === "denied";
+  const permissionUnavailable = alertsEnabled && permission === "unavailable";
+  const permissionNeedsRequest = alertsEnabled && permission === "not_determined";
   const presentation = permissionQuery.data?.presentation;
   const bannersDisabled = permission === "granted" && (
     presentation?.alerts === "disabled" || presentation?.alertStyle === "none"
@@ -143,8 +148,10 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
           <BellRing className="size-4 text-emerald-500" aria-hidden="true" />
           <CardTitle className="text-base">Notifications</CardTitle>
         </div>
-        <CardDescription className="truncate text-xs">
-          Automatic scrape alerts for strong matches.
+        <CardDescription className="text-xs">
+          {unsupported
+            ? "Native job match alerts are available only when Switchy runs on macOS."
+            : "Automatic scrape alerts for strong matches."}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -155,8 +162,8 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
             </div>
             <Switch
               id="job-match-notifications"
-              checked={enabled}
-              disabled={toggleMutation.isPending}
+              checked={alertsEnabled}
+              disabled={!canConfigure || toggleMutation.isPending}
               onCheckedChange={(checked) => toggleMutation.mutate(checked)}
               aria-label="Enable job match notifications"
             />
@@ -220,7 +227,7 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
             <FieldLabel htmlFor="notification-threshold">Minimum match score</FieldLabel>
             <Select
               value={selectedThreshold}
-              disabled={thresholdMutation.isPending}
+              disabled={!canConfigure || thresholdMutation.isPending}
               onValueChange={(value) => {
                 setSelectedThreshold(value);
                 thresholdMutation.mutate(value);
@@ -253,7 +260,7 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
               variant="outline"
               size="sm"
               disabled={
-                !enabled
+                !alertsEnabled
                 || permission !== "granted"
                 || bannersDisabled
                 || testMutation.isPending

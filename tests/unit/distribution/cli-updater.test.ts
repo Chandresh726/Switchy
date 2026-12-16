@@ -10,7 +10,7 @@ import { readJsonFile, withDirectoryLock, writeJsonFileAtomic } from "../../../p
 import { compareVersions, lifecycleFiles, readPreferences } from "../../../packages/cli/src/lifecycle-state";
 import { ensureSwitchyDirectories, getSwitchyPaths } from "../../../packages/cli/src/paths";
 import { installHost, startupPlist } from "../../../packages/cli/src/startup";
-import { browsersAreOpen, downloadUpdate, installUpdate, recoverInterruptedUpdate } from "../../../packages/cli/src/updater";
+import { downloadUpdate, installUpdate, recoverInterruptedUpdate } from "../../../packages/cli/src/updater";
 
 const processManager = vi.hoisted(() => ({
   getRunningProcess: vi.fn(), stopSwitchy: vi.fn(), startSwitchyProcess: vi.fn(), fetchLiveness: vi.fn(),
@@ -66,15 +66,20 @@ describe("Switchy lifecycle", () => {
     expect(plist).not.toContain("/bin/sh");
   });
 
-  it("treats any fresh browser heartbeat as active", async () => {
+  it("installs an automatic update when work is idle even if an older browser is open", async () => {
     await writeJsonFileAtomic(lifecycleFiles(paths).preferences, { ...await readPreferences(paths), automaticUpdates: true });
-    expect(await browsersAreOpen(paths)).toBe(false);
-    await mkdir(lifecycleFiles(paths).browser, { recursive: true });
-    await writeFile(path.join(lifecycleFiles(paths).browser, "tab"), "");
-    expect(await browsersAreOpen(paths)).toBe(true);
-    expect(await installUpdate(paths, "1.1.0", false)).toBe(false);
-    expect(await readJsonFile(lifecycleFiles(paths).state)).toMatchObject({ phase: "waiting", downloadedVersion: "1.1.0" });
-    expect(processManager.stopSwitchy).not.toHaveBeenCalled();
+    const browserDirectory = path.join(paths.runtime, "browser-heartbeats");
+    await mkdir(browserDirectory);
+    await writeFile(path.join(browserDirectory, "tab"), "");
+    processManager.getRunningProcess.mockResolvedValue({ record: { port: 6767, instanceId: "original" }, live: { instanceId: "original" } });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ idle: true })));
+    processManager.startSwitchyProcess.mockImplementationOnce(async () => {
+      processManager.getRunningProcess.mockResolvedValue({ record: { instanceId: "candidate" } });
+    });
+    processManager.fetchLiveness.mockResolvedValue({ version: "1.1.0", instanceId: "candidate" });
+    expect(await installUpdate(paths, "1.1.0", false)).toBe(true);
+    expect(await readJsonFile(paths.currentVersion)).toMatchObject({ version: "1.1.0" });
+    expect(processManager.stopSwitchy).toHaveBeenCalledOnce();
   });
 
   it("never installs an older or identical release", async () => {

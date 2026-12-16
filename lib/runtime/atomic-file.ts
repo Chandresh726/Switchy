@@ -17,6 +17,12 @@ export async function syncDirectory(directory: string): Promise<void> {
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
+export async function syncFile(filePath: string): Promise<void> {
+  // FlushFileBuffers requires a handle with write access on Windows.
+  const handle = await open(filePath, process.platform === "win32" ? "r+" : "r");
+  try { await handle.sync(); } finally { await handle.close(); }
+}
+
 export async function writeFileAtomic(filePath: string, contents: string): Promise<void> {
   const directory = path.dirname(filePath);
   const temporaryPath = path.join(directory, `.${path.basename(filePath)}.${randomUUID()}.tmp`);

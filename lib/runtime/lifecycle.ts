@@ -1,13 +1,16 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
 import { getSwitchyRootDirectory } from "@/lib/state/layout";
+import { supportsNativeNotifications } from "@/lib/notifications/native-notifier";
 
-import { enqueueUpdateRequest } from "./update-requests";
+import { supportsDeviceSleepInhibition } from "./device-sleep-inhibitor";
+import { isDirectoryLockHeld } from "./file-lock";
 import { lifecycleFiles, readPreferences, readUpdateState } from "./lifecycle-state";
+import { supportsStartupRegistration } from "./startup-platform";
+import { enqueueUpdateRequest } from "./update-requests";
 
 const execute = promisify(execFile);
 
@@ -23,9 +26,16 @@ export function isLifecycleSupported(): boolean {
 export async function getLifecycleStatus() {
   const statePaths = paths();
   const supported = isLifecycleSupported();
+  const [startupSupported, managerRunning, preferences, update] = await Promise.all([
+    supported && supportsStartupRegistration(),
+    supported && isDirectoryLockHeld(lifecycleFiles(statePaths).supervisorLock),
+    readPreferences(statePaths),
+    readUpdateState(statePaths),
+  ]);
   return {
-    supported, startupSupported: supported && process.platform === "darwin",
-    preferences: await readPreferences(statePaths), update: await readUpdateState(statePaths),
+    supported, startupSupported, managerRunning, preferences, update,
+    keepAwakeSupported: supportsDeviceSleepInhibition(),
+    nativeNotificationsSupported: supportsNativeNotifications(),
   };
 }
 
@@ -40,11 +50,4 @@ export async function requestLifecycleUpdate(action: "check" | "download" | "ins
   if (!(await getLifecycleStatus()).supported) throw new Error("Updates require a packaged production build");
   const state = await readUpdateState(paths());
   await enqueueUpdateRequest(paths(), action, action === "check" ? undefined : state.latestVersion ?? undefined);
-}
-
-export async function recordBrowserHeartbeat(id: string): Promise<void> {
-  if (!isLifecycleSupported()) return;
-  const directory = lifecycleFiles(paths()).browser;
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await writeFile(path.join(directory, id), "", { mode: 0o600 });
 }

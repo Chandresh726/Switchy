@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
   readFile,
   rm,
+  stat,
 } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -67,7 +68,7 @@ const environment = {
   SWITCHY_HOME: switchyHome,
   SWITCHY_RUNTIME_SOURCE: runtimeDirectory,
   SWITCHY_SKIP_BROWSER_INSTALL: "1",
-  SWITCHY_DISABLE_LIFECYCLE: "1",
+  SWITCHY_DISABLE_LIFECYCLE: "0",
   SWITCHY_OPENCODE_CLI_PATH: openCodeExecutable,
   SWITCHY_FAKE_OPENCODE_PID_PATH: openCodePidPath,
 };
@@ -92,6 +93,48 @@ async function waitForProcessExit(pid, timeoutMs = 5_000) {
   }
 }
 
+async function waitFor(check, message) {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  throw new Error(message);
+}
+
+async function checkWindowsSleepHelper() {
+  const executable = path.join(runtimeDirectory, "bin/switchy-sleep-inhibitor.exe");
+  await new Promise((resolve, reject) => {
+    const helper = spawn(executable, [], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+    let output = "";
+    const timeout = setTimeout(() => helper.kill(), 5_000);
+    helper.stdout.on("data", (chunk) => {
+      output += chunk.toString();
+      if (output.trim() === "ready") helper.stdin.end();
+    });
+    helper.once("error", (error) => { clearTimeout(timeout); reject(error); });
+    helper.once("close", (code) => {
+      clearTimeout(timeout);
+      if (code === 0 && output.trim() === "ready") resolve();
+      else reject(new Error("Windows did not grant or release the sleep assertion"));
+    });
+  });
+}
+
+const lifecycleUrl = `http://127.0.0.1:${port}/api/lifecycle`;
+const supervisorLock = path.join(switchyHome, "runtime", "supervisor.lock");
+let windowsStartupEnabled = false;
+async function setStartup(enabled) {
+  const response = await fetch(lifecycleUrl, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", "x-switchy-request": "true" },
+    body: JSON.stringify({ startAtLogin: enabled }),
+  });
+  if (!response.ok) throw new Error(`Could not ${enabled ? "enable" : "disable"} Windows startup`);
+  const status = await response.json();
+  if (status.preferences.startAtLogin !== enabled) throw new Error("Windows startup preference was not saved");
+}
+
 try {
   await execute(
     process.execPath,
@@ -109,6 +152,21 @@ try {
   const response = await fetch(`http://127.0.0.1:${port}/api/health/ready`);
   if (!response.ok) {
     throw new Error(`Readiness returned ${response.status}`);
+  }
+  await waitFor(async () => {
+    const lifecycle = await fetch(lifecycleUrl);
+    return lifecycle.ok && (await lifecycle.json()).managerRunning === true;
+  }, "The installed application did not start its lifecycle supervisor");
+  if (target === "win32-x64") {
+    const lifecycle = await (await fetch(lifecycleUrl)).json();
+    if (!lifecycle.keepAwakeSupported || !lifecycle.startupSupported || lifecycle.nativeNotificationsSupported) {
+      throw new Error(`Incorrect Windows host capabilities: ${JSON.stringify(lifecycle)}`);
+    }
+    await checkWindowsSleepHelper();
+    windowsStartupEnabled = true;
+    await setStartup(true);
+    await setStartup(false);
+    windowsStartupEnabled = false;
   }
   if (target.startsWith("darwin-")) {
     const notificationResponse = await fetch(
@@ -193,10 +251,19 @@ try {
   if (log) console.error(log.slice(-10_000));
   throw error;
 } finally {
+  if (windowsStartupEnabled) {
+    await execute(process.execPath, [cli, "startup", "disable"], { env: environment, timeout: 30_000 }).catch(() => undefined);
+  }
   await execute(
     process.execPath,
     [cli, "stop", "--force"],
     { env: environment, timeout: 30_000 }
   ).catch(() => undefined);
+  await waitFor(async () => {
+    return !await stat(supervisorLock).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+  }, "The lifecycle supervisor stayed active after Switchy stopped");
   await rm(switchyHome, { recursive: true, force: true });
 }
