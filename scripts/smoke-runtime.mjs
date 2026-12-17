@@ -265,5 +265,15 @@ try {
       throw error;
     });
   }, "The lifecycle supervisor stayed active after Switchy stopped");
-  await rm(switchyHome, { recursive: true, force: true });
+  await waitFor(async () => {
+    try {
+      await rm(switchyHome, { recursive: true, force: true });
+      return true;
+    } catch (error) {
+      if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EBUSY")) {
+        return false;
+      }
+      throw error;
+    }
+  }, `Could not remove smoke-test directory ${switchyHome}`);
 }
