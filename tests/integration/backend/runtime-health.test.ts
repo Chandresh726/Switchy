@@ -190,7 +190,11 @@ it("waits for durable work to finish before permitting lifecycle updates", async
   expect(await (await GET(request)).json()).toEqual({ idle: true });
   database.insert(aiWorkItems).values({ id: "queued", workType: "match_jobs", payloadJson: "{}", status: "queued" }).run();
   expect(await (await GET(request)).json()).toEqual({ idle: false });
-  database.update(aiWorkItems).set({ status: "running" }).where(eq(aiWorkItems.id, "queued")).run();
+  database.update(aiWorkItems).set({ availableAt: new Date(Date.now() + 60_000) }).where(eq(aiWorkItems.id, "queued")).run();
+  expect(await (await GET(request)).json()).toEqual({ idle: true });
+  database.update(aiWorkItems).set({ availableAt: new Date(), cancelRequested: true }).where(eq(aiWorkItems.id, "queued")).run();
+  expect(await (await GET(request)).json()).toEqual({ idle: true });
+  database.update(aiWorkItems).set({ status: "running", cancelRequested: false }).where(eq(aiWorkItems.id, "queued")).run();
   expect(await (await GET(request)).json()).toEqual({ idle: false });
   database.update(aiWorkItems).set({ status: "completed" }).where(eq(aiWorkItems.id, "queued")).run();
   expect(await (await GET(request)).json()).toEqual({ idle: true });

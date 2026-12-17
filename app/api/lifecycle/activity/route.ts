@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { count, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray, lte, or } from "drizzle-orm";
 
 import { handleApiError } from "@/lib/api";
 import { db } from "@/lib/db";
@@ -11,9 +11,17 @@ import { getLocalDataOperationGate } from "@/lib/runtime/data-operation-gate";
 import { NO_STORE_HEADERS } from "@/lib/utils/api-headers";
 
 async function isIdle(): Promise<boolean> {
+  const readyDeadline = new Date(Date.now() + 10_000);
   const groups = await Promise.all([
     db.select({ value: count() }).from(scrapeQueueItems).where(inArray(scrapeQueueItems.status, ["queued", "running"])),
-    db.select({ value: count() }).from(aiWorkItems).where(inArray(aiWorkItems.status, ["queued", "running"])),
+    db.select({ value: count() }).from(aiWorkItems).where(or(
+      eq(aiWorkItems.status, "running"),
+      and(
+        eq(aiWorkItems.status, "queued"),
+        eq(aiWorkItems.cancelRequested, false),
+        lte(aiWorkItems.availableAt, readyDeadline)
+      )
+    )),
     db.select({ value: count() }).from(scrapeMatchOutbox).where(inArray(scrapeMatchOutbox.status, ["pending", "running"])),
     db.select({ value: count() }).from(scrapeSessions).where(eq(scrapeSessions.status, "in_progress")),
     db.select({ value: count() }).from(aiRuns).where(eq(aiRuns.status, "running")),

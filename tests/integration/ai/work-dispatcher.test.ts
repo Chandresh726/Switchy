@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   companies,
+  jobs,
   matchLogs,
+  matchSessionJobs,
   matchSessions,
   aiWorkItems,
   scrapeSessions,
@@ -830,5 +832,48 @@ describe("AIWorkDispatcher", () => {
     expect(Math.floor(summary.nextAvailableAt.getTime() / 1_000)).toBe(
       Math.floor(leaseExpiresAt.getTime() / 1_000)
     );
+  });
+
+  it("fails rate-limited match work cleanly instead of looping once its retry window expires", async () => {
+    const database = createTestDatabase();
+    const company = seedCompanyAndSession(database);
+    const job = database.insert(jobs).values({
+      companyId: company.id,
+      title: "Rate Limited Role",
+      url: "https://example.test/rate-limited-role",
+    }).returning({ id: jobs.id }).get();
+    const queued = enqueueMatchWork(database, {
+      id: "rate-limit-deadline-session",
+      jobIds: [job.id],
+      triggerSource: "manual",
+      now: new Date(Date.now() - 60_000),
+    });
+    const { AIRateLimitError } = await import("@/lib/ai/shared/errors");
+    const executeMatch = vi.fn(async () => {
+      throw new AIRateLimitError("provider quota exhausted", undefined, 30 * 60_000);
+    });
+    const dispatcher = new AIWorkDispatcher(database, executeMatch);
+
+    const summary = await dispatcher.runAvailable();
+
+    expect(summary).toMatchObject({ claimed: 1, failed: 1, retried: 0, nextAvailableAt: null });
+    expect(database.select().from(aiWorkItems).where(eq(aiWorkItems.id, queued.sessionId)).get()).toMatchObject({
+      status: "failed",
+      lastErrorCode: "rate_limit",
+    });
+    expect(database.select().from(matchSessions).where(eq(matchSessions.id, queued.sessionId)).get()).toMatchObject({
+      status: "failed",
+      jobsCompleted: 1,
+      jobsFailed: 1,
+    });
+    expect(database.select().from(matchSessionJobs).where(eq(matchSessionJobs.sessionId, queued.sessionId)).get()).toMatchObject({
+      analysisStatus: "failed",
+      matchStatus: "failed",
+      errorCode: "rate_limit",
+    });
+    expect(database.select().from(matchLogs).where(eq(matchLogs.sessionId, queued.sessionId)).get()).toMatchObject({
+      status: "failed",
+      errorType: "rate_limit",
+    });
   });
 });

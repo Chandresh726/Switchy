@@ -645,4 +645,102 @@ describe("generic local AI work repository", () => {
     expect(JSON.stringify(persisted)).not.toContain("SENTINEL_JOB_DESCRIPTION");
     expect(database.select().from(matchSessionJobs).get()?.matchRunId).toBe("failed-run");
   });
+
+  it("preserves partial progress when cancelling a running item and settles all unfinished jobs", async () => {
+    const { database } = harness.createDatabase();
+    const company = insertCompany(database);
+    const scrapingLog = database.insert(scrapingLogs).values({
+      companyId: company.id,
+      status: "success",
+      matcherStatus: "in_progress",
+      matcherJobsTotal: 2,
+    }).returning().get();
+    const jobRows = database.insert(jobs).values([
+      { companyId: company.id, title: "Completed Role", url: "https://example.test/done" },
+      { companyId: company.id, title: "Active Role", url: "https://example.test/active" },
+    ]).returning({ id: jobs.id }).all();
+    enqueueMatchWork(database, {
+      id: "cancel-partial",
+      jobIds: jobRows.map((row) => row.id),
+      triggerSource: "auto_match",
+      companyId: company.id,
+      scrapingLogId: scrapingLog.id,
+    });
+    const store = new DrizzleAIWorkStore(database);
+    const claimed = await store.claimNext("worker-1", new Date(), 60_000);
+    database.insert(matchLogs).values({
+      sessionId: "cancel-partial",
+      jobId: jobRows[0]!.id,
+      status: "success",
+      score: 88,
+    }).run();
+    database.update(matchSessionJobs).set({ analysisStatus: "cached", matchStatus: "completed" })
+      .where(eq(matchSessionJobs.jobId, jobRows[0]!.id)).run();
+    await markJobAnalysisStarted("cancel-partial", [jobRows[1]!.id], database);
+
+    expect(await store.cancel(claimed!.id, "worker-1", new Date())).toBe(true);
+
+    expect(database.select().from(matchSessions).where(eq(matchSessions.id, "cancel-partial")).get()).toMatchObject({
+      status: "cancelled",
+      jobsCompleted: 1,
+      jobsSucceeded: 1,
+      jobsFailed: 0,
+    });
+    expect(database.select().from(scrapingLogs).where(eq(scrapingLogs.id, scrapingLog.id)).get()).toMatchObject({
+      matcherStatus: "failed",
+      matcherJobsCompleted: 1,
+      matcherErrorCount: 0,
+    });
+    expect(database.select().from(matchSessionJobs).where(eq(matchSessionJobs.jobId, jobRows[1]!.id)).get()).toMatchObject({
+      analysisStatus: "failed",
+      matchStatus: "failed",
+      errorStage: "analysis",
+      errorCode: "aborted",
+    });
+  });
+
+  it("handles deleted jobs in projectTerminalFailure and settles queued cancelRequested work on recovery", async () => {
+    const { database } = harness.createDatabase();
+    const company = insertCompany(database);
+    const job = database.insert(jobs).values({ companyId: company.id, title: "Ephemeral", url: "https://example.test/eph" }).returning().get();
+    enqueueMatchWork(database, {
+      id: "deleted-job-session",
+      jobIds: [job.id],
+      triggerSource: "manual",
+    });
+    const store = new DrizzleAIWorkStore(database);
+    const claimed = await store.claimNext("worker-1", new Date(), 60_000);
+    database.delete(jobs).where(eq(jobs.id, job.id)).run();
+
+    expect(await store.fail(claimed!.id, "worker-1", "The AI provider rate limit persisted past the retry window.", new Date())).toBe(true);
+    expect(database.select().from(aiWorkItems).where(eq(aiWorkItems.id, "deleted-job-session")).get()).toMatchObject({
+      status: "failed",
+      lastErrorCode: "rate_limit",
+    });
+    expect(database.select().from(matchSessions).where(eq(matchSessions.id, "deleted-job-session")).get()).toMatchObject({
+      status: "failed",
+      jobsFailed: 1,
+    });
+
+    const job2 = database.insert(jobs).values({ companyId: company.id, title: "Queued Cancel", url: "https://example.test/qc" }).returning().get();
+    enqueueMatchWork(database, {
+      id: "queued-cancel-recover",
+      jobIds: [job2.id],
+      triggerSource: "manual",
+    });
+    database.update(aiWorkItems).set({ cancelRequested: true }).where(eq(aiWorkItems.id, "queued-cancel-recover")).run();
+
+    await store.recoverExpired(new Date());
+    expect(database.select().from(aiWorkItems).where(eq(aiWorkItems.id, "queued-cancel-recover")).get()).toMatchObject({
+      status: "cancelled",
+    });
+    expect(database.select().from(matchSessions).where(eq(matchSessions.id, "queued-cancel-recover")).get()).toMatchObject({
+      status: "cancelled",
+    });
+    expect(database.select().from(matchSessionJobs).where(eq(matchSessionJobs.sessionId, "queued-cancel-recover")).get()).toMatchObject({
+      analysisStatus: "failed",
+      matchStatus: "failed",
+      errorCode: "aborted",
+    });
+  });
 });

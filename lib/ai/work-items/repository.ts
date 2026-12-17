@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import {
@@ -110,11 +110,78 @@ function projectScrapingLog(
 function settleCancelledPipeline(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0], sessionId: string, now: Date
 ): void {
-  tx.update(matchSessionJobs).set({ matchStatus: "failed", errorCode: "aborted",
-    errorMessage: "The AI request was cancelled.", updatedAt: now })
-    .where(and(eq(matchSessionJobs.sessionId, sessionId), inArray(matchSessionJobs.matchStatus, ["blocked", "queued", "matching"]))).run();
-  tx.update(matchSessionJobs).set({ analysisStatus: "failed", updatedAt: now })
-    .where(and(eq(matchSessionJobs.sessionId, sessionId), inArray(matchSessionJobs.analysisStatus, ["queued", "analyzing"]))).run();
+  tx.update(matchSessionJobs).set({
+    analysisStatus: "failed",
+    analysisCompletedAt: now,
+    errorStage: "analysis",
+    errorCode: "aborted",
+    errorMessage: "The AI request was cancelled.",
+    updatedAt: now,
+  }).where(and(
+    eq(matchSessionJobs.sessionId, sessionId),
+    inArray(matchSessionJobs.analysisStatus, ["queued", "analyzing"])
+  )).run();
+  tx.update(matchSessionJobs).set({
+    matchStatus: "failed",
+    matchCompletedAt: now,
+    errorCode: "aborted",
+    errorMessage: "The AI request was cancelled.",
+    updatedAt: now,
+  }).where(and(
+    eq(matchSessionJobs.sessionId, sessionId),
+    inArray(matchSessionJobs.matchStatus, ["blocked", "queued", "matching"])
+  )).run();
+  tx.update(matchSessionJobs).set({
+    errorStage: "matching",
+  }).where(and(
+    eq(matchSessionJobs.sessionId, sessionId),
+    eq(matchSessionJobs.matchStatus, "failed"),
+    isNull(matchSessionJobs.errorStage)
+  )).run();
+}
+
+function existingJobIdSet(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  jobIds: number[]
+): Set<number> {
+  const existing = new Set<number>();
+  for (const chunk of chunkSqliteParameters(Array.from(new Set(jobIds)))) {
+    for (const row of tx.select({ id: jobs.id }).from(jobs).where(inArray(jobs.id, chunk)).all()) {
+      existing.add(row.id);
+    }
+  }
+  return existing;
+}
+
+function settleUnfinishedTerminalPipeline(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  sessionId: string,
+  now: Date
+): void {
+  tx.update(matchSessionJobs).set({
+    analysisStatus: "failed",
+    analysisCompletedAt: now,
+    matchStatus: "failed",
+    matchCompletedAt: now,
+    errorStage: "analysis",
+    errorCode: "work_interrupted",
+    errorMessage: "This session ended before the job completed.",
+    updatedAt: now,
+  }).where(and(
+    eq(matchSessionJobs.sessionId, sessionId),
+    inArray(matchSessionJobs.analysisStatus, ["queued", "analyzing"])
+  )).run();
+  tx.update(matchSessionJobs).set({
+    matchStatus: "failed",
+    matchCompletedAt: now,
+    errorStage: "matching",
+    errorCode: "work_interrupted",
+    errorMessage: "This session ended before the job completed.",
+    updatedAt: now,
+  }).where(and(
+    eq(matchSessionJobs.sessionId, sessionId),
+    inArray(matchSessionJobs.matchStatus, ["blocked", "queued", "matching"])
+  )).run();
 }
 
 function insertPipelineJobs(
@@ -422,6 +489,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         errorCount: result.failed,
         completedAt: now,
       }).where(eq(matchSessions.id, itemId)).run();
+      settleUnfinishedTerminalPipeline(tx, itemId, now);
       projectScrapingLog(tx, updated.payloadJson, {
         matcherStatus: status,
         matcherJobsCompleted: result.total,
@@ -520,14 +588,34 @@ export class DrizzleAIWorkStore implements AIWorkStore {
       const stale = tx.select({ sessionId: matchSessionJobs.sessionId, jobId: matchSessionJobs.jobId,
         analysisStatus: matchSessionJobs.analysisStatus, matchStatus: matchSessionJobs.matchStatus })
         .from(matchSessionJobs).innerJoin(matchSessions, eq(matchSessions.id, matchSessionJobs.sessionId))
-        .where(and(inArray(matchSessions.status, ["failed", "cancelled"]),
-          inArray(matchSessionJobs.matchStatus, ["blocked", "queued", "matching"]))).all();
+        .where(and(inArray(matchSessions.status, ["completed", "failed", "cancelled"]),
+          or(
+            inArray(matchSessionJobs.analysisStatus, ["queued", "analyzing"]),
+            inArray(matchSessionJobs.matchStatus, ["blocked", "queued", "matching"])
+          ))).all();
       for (const row of stale) {
         const analysisFailed = ["queued", "analyzing"].includes(row.analysisStatus);
-        tx.update(matchSessionJobs).set({ ...(analysisFailed ? { analysisStatus: "failed" as const } : {}),
-          matchStatus: "failed", errorStage: analysisFailed ? "analysis" : "matching",
-          errorCode: "work_interrupted", errorMessage: "This session ended before the job completed.", updatedAt: now,
+        tx.update(matchSessionJobs).set({
+          ...(analysisFailed ? { analysisStatus: "failed" as const, analysisCompletedAt: now } : {}),
+          matchStatus: "failed",
+          matchCompletedAt: now,
+          errorStage: analysisFailed ? "analysis" : "matching",
+          errorCode: "work_interrupted",
+          errorMessage: "This session ended before the job completed.",
+          updatedAt: now,
         }).where(and(eq(matchSessionJobs.sessionId, row.sessionId), eq(matchSessionJobs.jobId, row.jobId))).run();
+      }
+      const cancelledQueued = tx.select().from(aiWorkItems).where(and(
+        eq(aiWorkItems.workType, "match_jobs"),
+        eq(aiWorkItems.status, "queued"),
+        eq(aiWorkItems.cancelRequested, true)
+      )).all();
+      for (const item of cancelledQueued) {
+        const checkpoint = summarizeCheckpoints(tx.select({
+          jobId: matchLogs.jobId,
+          status: matchLogs.status,
+        }).from(matchLogs).where(eq(matchLogs.sessionId, item.id)).all());
+        this.cancelRecovered(tx, item, checkpoint, now);
       }
       const expired = tx.select().from(aiWorkItems).where(and(
         eq(aiWorkItems.workType, "match_jobs"),
@@ -693,7 +781,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         jobId: matchLogs.jobId,
         status: matchLogs.status,
       }).from(matchLogs).where(eq(matchLogs.sessionId, itemId)).all());
-      this.projectTerminalFailure(tx, itemId, updated.payloadJson, checkpoint, now, sanitized.message);
+      this.projectTerminalFailure(tx, itemId, updated.payloadJson, checkpoint, now, sanitized.message, sanitized.code);
       return true;
     }, { behavior: "immediate" }));
   }
@@ -710,10 +798,24 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         updatedAt: now,
       }).where(ownedWork(itemId, workerId)).returning({ payloadJson: aiWorkItems.payloadJson }).get();
       if (!updated) return false;
-      tx.update(matchSessions).set({ status: "cancelled", completedAt: now })
-        .where(eq(matchSessions.id, itemId)).run();
+      const checkpoint = summarizeCheckpoints(tx.select({
+        jobId: matchLogs.jobId,
+        status: matchLogs.status,
+      }).from(matchLogs).where(eq(matchLogs.sessionId, itemId)).all());
+      tx.update(matchSessions).set({
+        status: "cancelled",
+        jobsCompleted: completedCount(checkpoint),
+        jobsSucceeded: checkpoint.succeeded,
+        jobsFailed: checkpoint.failed,
+        errorCount: checkpoint.failed,
+        completedAt: now,
+      }).where(eq(matchSessions.id, itemId)).run();
       settleCancelledPipeline(tx, itemId, now);
-      projectScrapingLog(tx, updated.payloadJson, { matcherStatus: "failed" });
+      projectScrapingLog(tx, updated.payloadJson, {
+        matcherStatus: "failed",
+        matcherJobsCompleted: completedCount(checkpoint),
+        matcherErrorCount: checkpoint.failed,
+      });
       return true;
     }, { behavior: "immediate" }));
   }
@@ -740,7 +842,8 @@ export class DrizzleAIWorkStore implements AIWorkStore {
       item.payloadJson,
       checkpoint,
       now,
-      "Local AI work exhausted its retry attempts."
+      "Local AI work exhausted its retry attempts.",
+      "attempts_exhausted"
     );
   }
 
@@ -767,7 +870,11 @@ export class DrizzleAIWorkStore implements AIWorkStore {
       completedAt: now,
     }).where(eq(matchSessions.id, item.id)).run();
     settleCancelledPipeline(tx, item.id, now);
-    projectScrapingLog(tx, item.payloadJson, { matcherStatus: "failed" });
+    projectScrapingLog(tx, item.payloadJson, {
+      matcherStatus: "failed",
+      matcherJobsCompleted: completedCount(checkpoint),
+      matcherErrorCount: checkpoint.failed,
+    });
   }
 
   private projectTerminalFailure(
@@ -776,25 +883,47 @@ export class DrizzleAIWorkStore implements AIWorkStore {
     payloadJson: string,
     checkpoint: MatchCheckpoint,
     now: Date,
-    message: string
+    message: string,
+    errorCode = "queue_failed"
   ) {
+    const resolvedErrorCode = errorCode || "queue_failed";
     const payload = parseMatchWorkPayload(payloadJson);
     const pending = payload.jobIds.filter((jobId) => !checkpoint.completedJobIds.includes(jobId));
+    const existingJobs = existingJobIdSet(tx, pending);
     for (const chunk of chunkSqliteParameters(pending)) {
-      tx.update(matchSessionJobs).set({ analysisStatus: "failed", matchStatus: "failed",
-        errorStage: "analysis", errorCode: "queue_failed", errorMessage: message, updatedAt: now })
-        .where(and(eq(matchSessionJobs.sessionId, sessionId), inArray(matchSessionJobs.jobId, chunk),
-          inArray(matchSessionJobs.analysisStatus, ["queued", "analyzing"]))).run();
-      tx.update(matchSessionJobs).set({ matchStatus: "failed", errorStage: "matching",
-        errorCode: "queue_failed", errorMessage: message, updatedAt: now })
-        .where(and(eq(matchSessionJobs.sessionId, sessionId), inArray(matchSessionJobs.jobId, chunk),
-          inArray(matchSessionJobs.matchStatus, ["queued", "matching", "blocked"]))).run();
+      tx.update(matchSessionJobs).set({
+        analysisStatus: "failed",
+        analysisCompletedAt: now,
+        matchStatus: "failed",
+        matchCompletedAt: now,
+        errorStage: "analysis",
+        errorCode: resolvedErrorCode,
+        errorMessage: message,
+        updatedAt: now,
+      }).where(and(
+        eq(matchSessionJobs.sessionId, sessionId),
+        inArray(matchSessionJobs.jobId, chunk),
+        inArray(matchSessionJobs.analysisStatus, ["queued", "analyzing"])
+      )).run();
+      tx.update(matchSessionJobs).set({
+        matchStatus: "failed",
+        matchCompletedAt: now,
+        errorStage: "matching",
+        errorCode: resolvedErrorCode,
+        errorMessage: message,
+        updatedAt: now,
+      }).where(and(
+        eq(matchSessionJobs.sessionId, sessionId),
+        inArray(matchSessionJobs.jobId, chunk),
+        inArray(matchSessionJobs.matchStatus, ["queued", "matching", "blocked"])
+      )).run();
       for (const jobId of chunk) {
+        if (!existingJobs.has(jobId)) continue;
         tx.insert(matchLogs).values({
           sessionId,
           jobId,
           status: "failed",
-          errorType: "queue_failed",
+          errorType: resolvedErrorCode,
           errorMessage: message,
           completedAt: now,
         }).run();

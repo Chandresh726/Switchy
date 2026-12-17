@@ -309,4 +309,20 @@ describe("AI-only matcher executor", () => {
     releaseEvaluation();
     await expect(execution).rejects.toThrow("analysis scan failed");
   });
+
+  it("aborts queued match tasks when a match hits a rate limit without logging abort failures", async () => {
+    const job2 = { ...job, id: 102, title: "Platform Engineer" };
+    const analysis2 = { ...analysis, job: job2 };
+    mocks.fetchJobsData.mockResolvedValue(new Map([[101, job], [102, job2]]));
+    mocks.analyzeJobsForMatching.mockResolvedValue(new Map([[101, analysis], [102, analysis2]]));
+    const { AIRateLimitError } = await import("@/lib/ai/shared/errors");
+    mocks.evaluateMatchWithAI.mockRejectedValueOnce(new AIRateLimitError("quota reached", undefined, 60_000));
+
+    const rateConfig: MatcherConfig = { ...config, concurrencyLimit: 1 };
+    await expect(executeMatch({ config: rateConfig, jobIds: [101, 102], sessionId: "session-rate" }))
+      .rejects.toBeInstanceOf(AIRateLimitError);
+
+    expect(mocks.evaluateMatchWithAI).toHaveBeenCalledTimes(1);
+    expect(mocks.logMatchFailure).not.toHaveBeenCalled();
+  });
 });

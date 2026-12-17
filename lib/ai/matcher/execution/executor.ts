@@ -187,6 +187,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
       }, config.matchFallback),
     ]);
   } catch (error) {
+    if (isRateLimitError(error)) throw error;
     const normalized = error instanceof Error ? error : new Error(String(error));
     const execution = getAIExecutionErrorContext(normalized);
     const stage = execution.aiCapability === "match_evaluation" ? "matching" : "analysis";
@@ -226,6 +227,18 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
   const scheduledJobIds = new Set<number>();
   const matchTasks: Array<Promise<void | undefined>> = [];
   const matchQueue = new PQueue({ concurrency: Math.max(1, config.concurrencyLimit) });
+  const sessionController = new AbortController();
+  const effectiveSignal = signal
+    ? AbortSignal.any([signal, sessionController.signal])
+    : sessionController.signal;
+  let sessionAbortError: unknown;
+  const abortSession = (error: unknown) => {
+    if (sessionAbortError === undefined) sessionAbortError = error;
+    matchQueue.clear();
+    if (!sessionController.signal.aborted) {
+      sessionController.abort(error);
+    }
+  };
 
   const reportTerminal = (jobId: number, status: "succeeded" | "failed") => {
     if (terminalJobIds.has(jobId)) return;
@@ -260,7 +273,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
 
   const matchAnalyzedJob = async (analyzed: MatchingJobAnalysis) => {
     const jobId = analyzed.job.id;
-    throwIfAborted(signal);
+    throwIfAborted(effectiveSignal);
     if (shouldStop && await shouldStop()) return;
     const startedAt = performance.now();
     if (sessionId) await markJobMatchStarted(sessionId, jobId);
@@ -313,12 +326,12 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
         candidateArtifact.fingerprint,
         analyzed,
         concreteConfig,
-        signal
+        effectiveSignal
       );
       const actualModel = resultModelConfig(evaluation.resolvedModel, evaluation.reasoningEffort);
       if (actualModel) matchPolicyVersion = buildMatchPolicyVersion(actualModel, analyzed.analysisVersion ?? analysisVersion);
       const persistedArtifacts = buildPersistedMatchArtifacts(evaluation.outcome);
-      throwIfAborted(signal);
+      throwIfAborted(effectiveSignal);
       const persisted = await artifactRepository.createMatchResult({
         jobId,
         candidateSnapshotId: candidateArtifact.id,
@@ -332,7 +345,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
         evidence: persistedArtifacts.evidence,
         source: "ai",
         matchRunId: evaluation.runId,
-        signal,
+        signal: effectiveSignal,
       });
       const publicResult = toPublicMatchResult(persisted.score, persisted.evidence);
       await persistPublicResult({
@@ -349,7 +362,11 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
       reportTerminal(jobId, "succeeded");
     } catch (error) {
       throwIfAborted(signal);
-      if (isRateLimitError(error)) throw error;
+      if (sessionController.signal.aborted) throw sessionAbortError;
+      if (isRateLimitError(error)) {
+        abortSession(error);
+        throw error;
+      }
       const normalized = error instanceof Error ? error : new Error(String(error));
       results.set(jobId, normalized);
       await persistFailure({
@@ -366,7 +383,13 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
 
   const scheduleMatch = (analyzed: MatchingJobAnalysis) => {
     const jobId = analyzed.job.id;
-    if (scheduledJobIds.has(jobId) || terminalJobIds.has(jobId)) return;
+    if (
+      effectiveSignal.aborted ||
+      scheduledJobIds.has(jobId) ||
+      terminalJobIds.has(jobId)
+    ) {
+      return;
+    }
     scheduledJobIds.add(jobId);
     const task = matchQueue.add(() => matchAnalyzedJob(analyzed));
     void task.catch(() => undefined);
@@ -384,7 +407,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
     analyses = await analyzeJobsForMatching(
       availableJobs,
       concreteConfig,
-      signal,
+      effectiveSignal,
       shouldStop,
       analysisRuntime,
       {
@@ -416,8 +439,14 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
       }
     );
   } catch (error) {
+    abortSession(error);
     await Promise.allSettled(matchTasks);
     throw error;
+  }
+
+  if (sessionController.signal.aborted && !signal?.aborted) {
+    await Promise.allSettled(matchTasks);
+    throw sessionAbortError;
   }
 
   for (const analyzed of analyses.values()) scheduleMatch(analyzed);
@@ -428,6 +457,9 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
     }
   }
   const settledMatches = await Promise.allSettled(matchTasks);
+  if (sessionController.signal.aborted && !signal?.aborted) {
+    throw sessionAbortError;
+  }
   const failedMatch = settledMatches.find(
     (result): result is PromiseRejectedResult => result.status === "rejected"
   );

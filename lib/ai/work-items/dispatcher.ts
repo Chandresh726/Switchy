@@ -6,6 +6,7 @@ import {
   LocalLeasedWorkRunner,
   type LocalLeasedWorkRunOptions,
   type LocalLeasedWorkRunSummary,
+  type LocalLeasedWorkRunnerConfig,
 } from "@/lib/runtime/leased-work-runner";
 import { ScheduledSingleFlightDispatcher } from "@/lib/runtime/single-flight-dispatcher";
 import {
@@ -33,6 +34,8 @@ const DEFAULT_CONFIG = {
   heartbeatIntervalMs: 15 * 1000,
   baseRetryDelayMs: 5 * 1000,
   maxRetryDelayMs: 5 * 60 * 1000,
+  rateLimitMaxAgeMs: 15 * 60 * 1000,
+  rateLimitDeadlineMessage: "The AI provider rate limit persisted past the retry window.",
 };
 
 export class AIWorkDispatcher {
@@ -41,7 +44,7 @@ export class AIWorkDispatcher {
   constructor(
     database: typeof db = db,
     executeMatch?: MatchWorkExecutor,
-    config: Partial<typeof DEFAULT_CONFIG> = {},
+    config: Partial<LocalLeasedWorkRunnerConfig> = {},
     sleepInhibitor: DeviceSleepInhibitor = getActivitySleepInhibitor()
   ) {
     const merged = { ...DEFAULT_CONFIG, ...config };
