@@ -14,6 +14,8 @@ import {
 import os from "node:os";
 import path from "node:path";
 
+import { buildProcessLockMetadata, isRecordedProcessActiveSync } from "../runtime/process-identity";
+
 export type SwitchyEnvironment = "development" | "production";
 
 const SWITCHY_LAYOUT_VERSION = 1;
@@ -47,6 +49,12 @@ interface LayoutMigrationRecord {
 interface LayoutLockOwner {
   pid: number;
   token: string;
+  startedAt?: string | number;
+  processStartedAt?: string | number;
+  executablePath?: string;
+  entrypoint?: string;
+  instanceId?: string;
+  switchyHome?: string;
 }
 
 function joinRuntimePath(...segments: string[]): string {
@@ -77,15 +85,6 @@ function assertRegularDirectory(directoryPath: string, label: string): void {
   }
 }
 
-function processIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 function assertLegacyRuntimeStopped(rootDirectory: string): void {
   const coordinationDirectory = `${rootDirectory}${LEGACY_COORDINATION_SUFFIX}`;
   if (!existsSync(coordinationDirectory)) return;
@@ -94,9 +93,17 @@ function assertLegacyRuntimeStopped(rootDirectory: string): void {
   for (const name of readdirSync(coordinationDirectory)) {
     if (!name.startsWith(".switchy-runtime-") || !name.endsWith(".json")) continue;
     const lockPath = joinRuntimePath(coordinationDirectory, name);
-    let value: { pid?: unknown };
+    let value: {
+      pid?: unknown;
+      startedAt?: unknown;
+      processStartedAt?: unknown;
+      executablePath?: unknown;
+      entrypoint?: unknown;
+      instanceId?: unknown;
+      switchyHome?: unknown;
+    };
     try {
-      value = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown };
+      value = JSON.parse(readFileSync(lockPath, "utf8")) as typeof value;
     } catch {
       throw new Error(
         `Cannot verify legacy runtime lock ${name}. Remove it only after confirming Switchy is stopped.`
@@ -111,11 +118,21 @@ function assertLegacyRuntimeStopped(rootDirectory: string): void {
         `Cannot verify legacy runtime lock ${name}. Remove it only after confirming Switchy is stopped.`
       );
     }
-    if (processIsAlive(value.pid)) {
+    const active = isRecordedProcessActiveSync({
+      pid: value.pid,
+      ...(typeof value.startedAt === "string" || typeof value.startedAt === "number" ? { startedAt: value.startedAt } : {}),
+      ...(typeof value.processStartedAt === "string" || typeof value.processStartedAt === "number" ? { processStartedAt: value.processStartedAt } : {}),
+      ...(typeof value.executablePath === "string" ? { executablePath: value.executablePath } : {}),
+      ...(typeof value.entrypoint === "string" ? { entrypoint: value.entrypoint } : {}),
+      ...(typeof value.instanceId === "string" ? { instanceId: value.instanceId } : {}),
+      ...(typeof value.switchyHome === "string" ? { switchyHome: value.switchyHome } : {}),
+    }, "runtime-lock");
+    if (active) {
       throw new Error(
         "Switchy is still running from the legacy data layout. Stop it before upgrading."
       );
     }
+    rmSync(lockPath, { force: true });
   }
 }
 
@@ -340,7 +357,7 @@ function acquireLayoutLock(
       mkdirSync(lockDirectory, { mode: 0o700 });
       writeJsonFileAtomicSync(
         joinRuntimePath(lockDirectory, LAYOUT_LOCK_OWNER_FILE),
-        { pid: process.pid, token }
+        buildProcessLockMetadata({ token })
       );
       return () => {
         if (readLayoutLockOwner(lockDirectory)?.token === token) {
@@ -358,7 +375,7 @@ function acquireLayoutLock(
         throw lockError;
       }
       if (
-        (owner && !processIsAlive(owner.pid))
+        (owner && !isRecordedProcessActiveSync(owner, "lock-owner"))
         || (!owner && lockAgeMs > INVALID_LAYOUT_LOCK_GRACE_MS)
       ) {
         rmSync(lockDirectory, { recursive: true, force: true });

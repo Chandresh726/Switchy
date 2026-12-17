@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -258,4 +259,102 @@ it.each([true, false])("honors an explicit stop during preparation, initially ru
   expect(runDatabaseMigration).not.toHaveBeenCalled();
   expect(processManager.startSwitchyProcess).not.toHaveBeenCalled();
   expect(await readJsonFile(paths.currentVersion)).toMatchObject({ version: "1.0.0" });
+});
+
+it("cleans up stale dead-PID runtime lock files during update and recovery", async () => {
+  const coordinationDir = path.join(paths.runtime, "coordination");
+  await mkdir(coordinationDir, { recursive: true });
+  const deadLock = path.join(coordinationDir, ".switchy-runtime-2147483647.json");
+  await writeJsonFileAtomic(deadLock, { pid: 2_147_483_647, startedAt: new Date().toISOString() });
+
+  const snapshot = path.join(paths.updateSnapshots, "update-stale");
+  await mkdir(path.join(snapshot, "production"), { recursive: true });
+  await writeFile(path.join(snapshot, "production/switchy.db"), "original");
+  await writeJsonFileAtomic(lifecycleFiles(paths).transaction, {
+    fromVersion: "1.0.0", toVersion: "1.1.0", snapshot, port: 6767, stage: "starting",
+  });
+  await writeJsonFileAtomic(lifecycleFiles(paths).maintenance, {});
+
+  expect(await recoverInterruptedUpdate(paths)).toBe(true);
+  expect(fs.existsSync(deadLock)).toBe(false);
+});
+
+it("ignores and cleans up a runtime lock whose PID was reused by a non-Switchy process", async () => {
+  const coordinationDir = path.join(paths.runtime, "coordination");
+  await mkdir(coordinationDir, { recursive: true });
+
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", reject);
+    });
+    const staleLock = path.join(coordinationDir, `.switchy-runtime-${child.pid}.json`);
+    await writeJsonFileAtomic(staleLock, {
+      pid: child.pid,
+      startedAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    const snapshot = path.join(paths.updateSnapshots, "update-reused-pid");
+    await mkdir(path.join(snapshot, "production"), { recursive: true });
+    await writeFile(path.join(snapshot, "production/switchy.db"), "original");
+    await writeJsonFileAtomic(lifecycleFiles(paths).transaction, {
+      fromVersion: "1.0.0", toVersion: "1.1.0", snapshot, port: 6767, stage: "starting",
+    });
+    await writeJsonFileAtomic(lifecycleFiles(paths).maintenance, {});
+
+    expect(await recoverInterruptedUpdate(paths)).toBe(true);
+    expect(fs.existsSync(staleLock)).toBe(false);
+
+    // Also ensure installUpdate succeeds when a non-Switchy process reused the PID
+    await writeJsonFileAtomic(staleLock, {
+      pid: child.pid,
+      startedAt: new Date().toISOString(),
+      executablePath: path.join(paths.app, "host", "node-24.0.0"),
+      entrypoint: path.join(paths.versions, "1.0.0", "server.js"),
+    });
+    processManager.startSwitchyProcess.mockImplementationOnce(async () => {
+      processManager.getRunningProcess.mockResolvedValue({ record: { instanceId: "candidate" } });
+    });
+    processManager.fetchLiveness.mockResolvedValue({ version: "1.1.0", instanceId: "candidate" });
+
+    expect(await installUpdate(paths, "1.1.0", true)).toBe(true);
+    expect(fs.existsSync(staleLock)).toBe(false);
+  } finally {
+    if (child.pid && !child.killed) {
+      try { child.kill("SIGKILL"); } catch { /* ignore */ }
+    }
+  }
+});
+
+it("still blocks update when an active Switchy-compatible runtime lock is present", async () => {
+  const coordinationDir = path.join(paths.runtime, "coordination");
+  await mkdir(coordinationDir, { recursive: true });
+  const activeLock = path.join(coordinationDir, `.switchy-runtime-${process.pid}.json`);
+  await writeJsonFileAtomic(activeLock, {
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+  });
+
+  await expect(installUpdate(paths, "1.1.0", true)).rejects.toThrow("Another Switchy runtime is using local data");
+  expect(fs.existsSync(activeLock)).toBe(true);
+});
+
+it("force-stops an unresponsive verified runtime during update recovery instead of wedging", async () => {
+  const snapshot = path.join(paths.updateSnapshots, "update-unresponsive");
+  await mkdir(path.join(snapshot, "production"), { recursive: true });
+  await writeFile(path.join(snapshot, "production/switchy.db"), "original");
+  await writeJsonFileAtomic(lifecycleFiles(paths).transaction, {
+    fromVersion: "1.0.0", toVersion: "1.1.0", snapshot, port: 6767, stage: "starting",
+  });
+  processManager.getRunningProcess.mockResolvedValueOnce({
+    record: { pid: 12345, instanceId: "candidate", port: 6767 },
+    live: null,
+  });
+
+  expect(await recoverInterruptedUpdate(paths)).toBe(true);
+  expect(processManager.stopSwitchy).toHaveBeenCalledWith(paths, true);
 });

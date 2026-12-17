@@ -1,10 +1,11 @@
 import { constants } from "node:fs";
-import { cp, readdir, rename, rm, stat } from "node:fs/promises";
+import { cp, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
+import { isRecordedProcessActive } from "../../../lib/runtime/process-identity.js";
 import { pruneInstallArtifacts } from "./cleanup.js";
 import { readJsonFile, removeFile, withDirectoryLock, writeJsonFileAtomic } from "./files.js";
-import { syncDirectory, compareVersions, predatesCurrentBoot, lifecycleFiles, readPreferences, readUpdateState, saveUpdateState } from "./lifecycle-state.js";
+import { syncDirectory, compareVersions, lifecycleFiles, readPreferences, readUpdateState, saveUpdateState } from "./lifecycle-state.js";
 import { fetchLiveness, getRunningProcess, startSwitchyProcess, stopSwitchy } from "./process-manager.js";
 import { setRunningPreference } from "./preferences.js";
 import { installRuntime, setCurrentVersion } from "./release.js";
@@ -34,6 +35,16 @@ async function applicationIsIdle(paths: SwitchyPaths): Promise<boolean> {
   return result.idle === true;
 }
 
+interface RuntimeLockRecord {
+  pid: number;
+  startedAt?: string;
+  processStartedAt?: string;
+  executablePath?: string;
+  entrypoint?: string;
+  instanceId?: string;
+  switchyHome?: string;
+}
+
 async function assertNoOtherRuntimes(paths: SwitchyPaths): Promise<void> {
   const directory = path.join(paths.runtime, "coordination");
   const files = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -41,16 +52,27 @@ async function assertNoOtherRuntimes(paths: SwitchyPaths): Promise<void> {
     throw error;
   });
   for (const file of files.filter((name) => /^\.switchy-runtime-.*\.json$/u.test(name))) {
-    const lock = await readJsonFile<{ pid: number; startedAt?: string }>(path.join(directory, file));
-    if (!lock || !Number.isInteger(lock.pid) || lock.pid <= 0) throw new Error("Cannot verify application shutdown");
-    if (predatesCurrentBoot(lock.startedAt)) continue;
+    const lockPath = path.join(directory, file);
+    let raw: string;
     try {
-      process.kill(lock.pid, 0);
+      raw = await readFile(lockPath, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") continue;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    throw new Error("Another Switchy runtime is using local data");
+    let lock: RuntimeLockRecord | null = null;
+    try {
+      lock = JSON.parse(raw) as RuntimeLockRecord;
+    } catch {
+      throw new Error("Cannot verify application shutdown");
+    }
+    if (!lock || !Number.isInteger(lock.pid) || lock.pid <= 0) {
+      throw new Error("Cannot verify application shutdown");
+    }
+    if (await isRecordedProcessActive(lock, "runtime-lock")) {
+      throw new Error("Another Switchy runtime is using local data");
+    }
+    await removeFile(lockPath);
   }
 }
 
@@ -98,7 +120,7 @@ async function recoverUpdate(paths: SwitchyPaths): Promise<boolean> {
     return false;
   }
   const running = await getRunningProcess(paths);
-  if (running) await stopSwitchy(paths);
+  if (running) await (running.live ? stopSwitchy(paths) : stopSwitchy(paths, true));
   await assertNoOtherRuntimes(paths);
   if (transaction.stage === "snapshot" || transaction.stage === "starting") {
     if (transaction.snapshot) await restoreSnapshot(paths, transaction);

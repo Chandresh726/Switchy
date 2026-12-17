@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +18,7 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { buildProcessLockMetadata, isRecordedProcessActive } from "../runtime/process-identity";
 import { getStateCoordinationDir } from "./paths";
 
 const RUNTIME_LOCK_PREFIX = ".switchy-runtime-";
@@ -28,7 +30,14 @@ const registeredLocks = new Set<string>();
 const processLockSchema = z.object({
   pid: z.number().int().positive(),
   startedAt: z.iso.datetime(),
+  processStartedAt: z.iso.datetime().optional(),
+  executablePath: z.string().min(1).optional(),
+  entrypoint: z.string().min(1).optional(),
+  instanceId: z.string().min(1).optional(),
+  switchyHome: z.string().min(1).optional(),
 });
+
+type ProcessLockData = z.infer<typeof processLockSchema>;
 
 function runtimeLockPath(coordinationDirectory: string, pid: number): string {
   return path.join(
@@ -41,21 +50,36 @@ function restoreLockPath(coordinationDirectory: string): string {
   return path.join(coordinationDirectory, RESTORE_LOCK_DIRECTORY);
 }
 
-function isProcessAlive(pid: number): boolean {
+function writeLockFileAtomicSync(lockPath: string, payload: unknown): void {
+  const temporaryPath = `${lockPath}.${randomUUID()}.tmp`;
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    writeFileSync(temporaryPath, `${JSON.stringify(payload)}\n`, {
+      flag: "wx",
+      mode: 0o600,
+    });
+    renameSync(temporaryPath, lockPath);
+  } finally {
+    rmSync(temporaryPath, { force: true });
   }
 }
 
-async function readProcessLock(lockPath: string) {
+type ReadLockResult =
+  | { status: "missing" }
+  | { status: "invalid" }
+  | { status: "valid"; data: ProcessLockData };
+
+async function readProcessLock(lockPath: string): Promise<ReadLockResult> {
   try {
     const contents = await readFile(lockPath, "utf8");
-    return processLockSchema.safeParse(JSON.parse(contents) as unknown);
-  } catch {
-    return null;
+    const parsed = processLockSchema.safeParse(JSON.parse(contents) as unknown);
+    return parsed.success
+      ? { status: "valid", data: parsed.data }
+      : { status: "invalid" };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { status: "missing" };
+    }
+    return { status: "invalid" };
   }
 }
 
@@ -70,11 +94,7 @@ export function registerRuntimeLock(
 
   const lockPath = runtimeLockPath(coordinationDirectory, process.pid);
   if (!registeredLocks.has(lockPath)) {
-    writeFileSync(
-      lockPath,
-      `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`,
-      { mode: 0o600 }
-    );
+    writeLockFileAtomicSync(lockPath, buildProcessLockMetadata());
     if (existsSync(exclusiveRestoreLock)) {
       rmSync(lockPath, { force: true });
       throw new Error("Local state restore is in progress; application startup was stopped");
@@ -103,7 +123,7 @@ async function acquireExclusiveDirectory(coordinationDirectory: string): Promise
     try {
       await writeFile(
         path.join(candidateDirectory, RESTORE_OWNER_FILE),
-        `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`,
+        `${JSON.stringify(buildProcessLockMetadata())}\n`,
         { mode: 0o600 }
       );
       await rename(candidateDirectory, exclusiveRestoreLock);
@@ -117,7 +137,10 @@ async function acquireExclusiveDirectory(coordinationDirectory: string): Promise
       const existingOwner = await readProcessLock(
         path.join(exclusiveRestoreLock, RESTORE_OWNER_FILE)
       );
-      if (existingOwner?.success && isProcessAlive(existingOwner.data.pid)) {
+      if (
+        existingOwner.status === "valid"
+        && await isRecordedProcessActive(existingOwner.data, "lock-owner")
+      ) {
         throw new Error("Another local state restore is already in progress");
       }
       await rm(exclusiveRestoreLock, { recursive: true, force: true });
@@ -141,10 +164,11 @@ export async function acquireRestoreLock(
     for (const lockName of runtimeLocks) {
       const lockPath = path.join(coordinationDirectory, lockName);
       const parsed = await readProcessLock(lockPath);
-      if (!parsed?.success) {
+      if (parsed.status === "missing") continue;
+      if (parsed.status === "invalid") {
         throw new Error(`Cannot verify application shutdown because ${lockName} is invalid`);
       }
-      if (isProcessAlive(parsed.data.pid)) {
+      if (await isRecordedProcessActive(parsed.data, "runtime-lock")) {
         throw new Error("Switchy is running. Stop the application before restoring local state");
       }
       await rm(lockPath, { force: true });

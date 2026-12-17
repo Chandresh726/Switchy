@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
+import { isRecordedProcessActive } from "../../../lib/runtime/process-identity.js";
 import {
   DEFAULT_HOSTNAME,
   SHUTDOWN_TIMEOUT_MS,
@@ -71,17 +72,31 @@ export async function fetchLiveness(record: ProcessRecord): Promise<{
   }
 }
 
+function runtimeLockPath(paths: SwitchyPaths, pid: number): string {
+  return path.join(paths.runtime, "coordination", `.switchy-runtime-${pid}.json`);
+}
+
 export async function getRunningProcess(
   paths: SwitchyPaths
 ): Promise<{ record: ProcessRecord; live: Awaited<ReturnType<typeof fetchLiveness>> } | null> {
   const record = await readProcessRecord(paths);
   if (!record || predatesCurrentBoot(record.startedAt) || !processIsAlive(record.pid)) return null;
   const live = await fetchLiveness(record);
+  if (live && live.instanceId === record.instanceId && live.version === record.version) {
+    return { record, live };
+  }
+  const active = await isRecordedProcessActive({
+    pid: record.pid,
+    startedAt: record.startedAt,
+    entrypoint: "server.js",
+    instanceId: record.instanceId,
+    switchyHome: paths.root,
+  }, "process-record");
+  if (!active) return null;
   if (live && (live.instanceId !== record.instanceId || live.version !== record.version)) {
     throw new Error("The recorded port belongs to another application instance");
   }
   return { record, live };
-
 }
 
 async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
@@ -159,6 +174,7 @@ export async function stopSwitchy(
     throw new Error("Switchy did not stop in time. Re-run with stop --force.");
   }
   await removeFile(paths.processRecord);
+  await removeFile(runtimeLockPath(paths, running.record.pid));
   return true;
 }
 
@@ -263,7 +279,10 @@ export async function startSwitchyProcess({
         process.removeListener("SIGTERM", terminate);
         await withDirectoryLock(paths.startLock, async () => {
           const current = await readProcessRecord(paths);
-          if (current?.instanceId === record.instanceId) await removeFile(paths.processRecord);
+          if (current?.instanceId === record.instanceId) {
+            await removeFile(paths.processRecord);
+            await removeFile(runtimeLockPath(paths, record.pid));
+          }
         });
       });
       void completion.catch(() => undefined);
@@ -287,6 +306,7 @@ export async function startSwitchyProcess({
       }
     }
     await removeFile(paths.processRecord);
+    await removeFile(runtimeLockPath(paths, record.pid));
     throw error;
   }
 }

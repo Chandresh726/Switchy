@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } 
 import path from "node:path";
 
 import { syncDirectory } from "./atomic-file";
-import { predatesCurrentBoot, processIsAlive } from "./process-identity";
+import { buildProcessLockMetadata, isRecordedProcessActive } from "./process-identity";
 
 export { processIsAlive } from "./process-identity";
 
@@ -15,6 +15,11 @@ interface LockOwner {
   pid: number;
   token: string;
   startedAt?: string | number;
+  processStartedAt?: string | number;
+  executablePath?: string;
+  entrypoint?: string;
+  instanceId?: string;
+  switchyHome?: string;
 }
 
 async function readLockOwner(directory: string, name: string): Promise<LockOwner | null> {
@@ -34,7 +39,7 @@ export async function isDirectoryLockHeld(directory: string): Promise<boolean> {
   });
   for (const name of names.filter((name) => OWNER_FILE.test(name))) {
     const owner = await readLockOwner(directory, name);
-    if (isValidOwner(owner) && !predatesCurrentBoot(owner.startedAt) && processIsAlive(owner.pid)) return true;
+    if (isValidOwner(owner) && await isRecordedProcessActive(owner, "lock-owner")) return true;
   }
   return false;
 }
@@ -60,7 +65,7 @@ async function reclaimStaleLock(lockPath: string): Promise<void> {
     const ownerPath = path.join(lockPath, name);
     const owner = await readLockOwner(lockPath, name);
     const stale = isValidOwner(owner)
-      ? !processIsAlive(owner.pid) || predatesCurrentBoot(owner.startedAt)
+      ? !(await isRecordedProcessActive(owner, "lock-owner"))
       : lockStats && Date.now() - lockStats.mtimeMs > INVALID_LOCK_GRACE_MS;
     if (stale) await unlink(ownerPath).catch((error: NodeJS.ErrnoException) => {
       const ignored = error.code === "ENOENT"
@@ -95,9 +100,11 @@ export async function withDirectoryLock<T>(
   await mkdir(candidate, { mode: 0o700 });
   let acquired = false;
   try {
-    await writeFile(path.join(candidate, ownerName), JSON.stringify({
-      pid: process.pid, token, startedAt: new Date().toISOString(),
-    }), { mode: 0o600 });
+    await writeFile(
+      path.join(candidate, ownerName),
+      JSON.stringify(buildProcessLockMetadata({ token })),
+      { mode: 0o600 }
+    );
     const deadline = Date.now() + timeoutMs;
     while (true) {
       try {

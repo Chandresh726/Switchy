@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -120,4 +121,36 @@ it("ignores a reused PID recorded before this boot without probing or killing it
     expect(await getRunningProcess(paths)).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   } finally { fetch.mockRestore(); uptime.mockRestore(); }
+});
+
+it("reclaims a directory lock whose owner PID was reused by a non-Switchy process", async () => {
+  const root = await temporaryDirectory();
+  const lockPath = path.join(root, "reused.lock");
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", reject);
+    });
+    mkdirSync(lockPath);
+    writeFileSync(
+      path.join(lockPath, "owner.json"),
+      JSON.stringify({
+        pid: child.pid,
+        token: "stale",
+        startedAt: new Date(Date.now() - 60_000).toISOString(),
+        entrypoint: path.join(root, "app/versions/1.0.0/server.js"),
+      })
+    );
+
+    await expect(withDirectoryLock(lockPath, async () => "reclaimed")).resolves.toBe("reclaimed");
+    expect(existsSync(lockPath)).toBe(false);
+  } finally {
+    if (child.pid && !child.killed) {
+      try { child.kill("SIGKILL"); } catch { /* ignore */ }
+    }
+  }
 });

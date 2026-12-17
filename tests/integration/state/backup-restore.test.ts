@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -741,5 +742,47 @@ describe("verified local state backup and restore", () => {
     rewriteManifestChecksum(snapshotDirectory, "switchy.db");
 
     await expect(verifyStateSnapshot(snapshotDirectory)).rejects.toThrow("foreign-key");
+  });
+
+  it("cleans up stale and recycled-PID runtime locks when acquiring the restore lock", async () => {
+    const root = temporaryDirectory();
+    const coordinationDirectory = join(root, "coordination");
+    mkdirSync(coordinationDirectory, { recursive: true, mode: 0o700 });
+
+    const deadLockPath = join(coordinationDirectory, ".switchy-runtime-2147483647.json");
+    writeFileSync(
+      deadLockPath,
+      JSON.stringify({ pid: 2_147_483_647, startedAt: new Date().toISOString() }),
+      { mode: 0o600 }
+    );
+
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
+      });
+      const reusedLockPath = join(coordinationDirectory, `.switchy-runtime-${child.pid}.json`);
+      writeFileSync(
+        reusedLockPath,
+        JSON.stringify({
+          pid: child.pid,
+          startedAt: new Date(Date.now() - 60_000).toISOString(),
+        }),
+        { mode: 0o600 }
+      );
+
+      const release = await acquireRestoreLock(coordinationDirectory);
+      await release();
+      expect(existsSync(deadLockPath)).toBe(false);
+      expect(existsSync(reusedLockPath)).toBe(false);
+    } finally {
+      if (child.pid && !child.killed) {
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      }
+    }
   });
 });
