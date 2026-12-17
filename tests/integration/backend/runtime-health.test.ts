@@ -184,18 +184,27 @@ it("waits for durable work to finish before permitting lifecycle updates", async
   const { database } = harness.createDatabase();
   vi.doMock("@/lib/db", () => ({ db: database }));
   vi.doMock("@/lib/jobs/scheduler", () => ({ getSchedulerStatus: async () => ({ isRunning: false }) }));
-  vi.doMock("@/lib/runtime/update-maintenance", () => ({ hasRecentMutation: () => false }));
+  let draining = false;
+  vi.doMock("@/lib/runtime/update-maintenance", () => ({
+    hasActiveAIExecution: () => false,
+    hasRecentMutation: () => false,
+    isUpdateMaintenance: () => draining,
+  }));
   const { GET } = await import("@/app/api/lifecycle/activity/route");
   const request = new Request("http://localhost/api/lifecycle/activity");
-  expect(await (await GET(request)).json()).toEqual({ idle: true });
+  expect(await (await GET(request)).json()).toMatchObject({ idle: true, canDrain: true });
   database.insert(aiWorkItems).values({ id: "queued", workType: "match_jobs", payloadJson: "{}", status: "queued" }).run();
-  expect(await (await GET(request)).json()).toEqual({ idle: false });
+  expect(await (await GET(request)).json()).toMatchObject({ idle: false, blocker: "Waiting for match work." });
+  draining = true;
+  expect(await (await GET(request)).json()).toMatchObject({ idle: true, draining: true });
+  draining = false;
   database.update(aiWorkItems).set({ availableAt: new Date(Date.now() + 60_000) }).where(eq(aiWorkItems.id, "queued")).run();
-  expect(await (await GET(request)).json()).toEqual({ idle: true });
+  expect(await (await GET(request)).json()).toMatchObject({ idle: true });
   database.update(aiWorkItems).set({ availableAt: new Date(), cancelRequested: true }).where(eq(aiWorkItems.id, "queued")).run();
-  expect(await (await GET(request)).json()).toEqual({ idle: true });
+  expect(await (await GET(request)).json()).toMatchObject({ idle: true });
   database.update(aiWorkItems).set({ status: "running", cancelRequested: false }).where(eq(aiWorkItems.id, "queued")).run();
-  expect(await (await GET(request)).json()).toEqual({ idle: false });
+  draining = true;
+  expect(await (await GET(request)).json()).toMatchObject({ idle: false, draining: true });
   database.update(aiWorkItems).set({ status: "completed" }).where(eq(aiWorkItems.id, "queued")).run();
-  expect(await (await GET(request)).json()).toEqual({ idle: true });
+  expect(await (await GET(request)).json()).toMatchObject({ idle: true });
 });

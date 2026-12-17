@@ -73,7 +73,10 @@ describe("Switchy lifecycle", () => {
     await mkdir(browserDirectory);
     await writeFile(path.join(browserDirectory, "tab"), "");
     processManager.getRunningProcess.mockResolvedValue({ record: { port: 6767, instanceId: "original" }, live: { instanceId: "original" } });
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ idle: true })));
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      const maintenance = await readJsonFile<{ phase?: string }>(lifecycleFiles(paths).maintenance);
+      return Response.json({ idle: Boolean(maintenance), canDrain: true, draining: maintenance?.phase === "draining" });
+    }));
     processManager.startSwitchyProcess.mockImplementationOnce(async () => {
       processManager.getRunningProcess.mockResolvedValue({ record: { instanceId: "candidate" } });
     });

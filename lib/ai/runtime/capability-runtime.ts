@@ -1,7 +1,8 @@
 import { zodSchema } from "ai";
 import { z } from "zod";
 
-import { isUpdateMaintenance } from "@/lib/runtime/update-maintenance";
+import { isUpdateInstalling, trackAIExecution } from "@/lib/runtime/update-maintenance";
+import { runUntilAborted } from "@/lib/runtime/cancellation";
 import type { AIGenerationBackend } from "@/lib/ai/runtime/backend";
 import type { AIContextOverrides } from "@/lib/ai/runtime-context";
 import { resolveAIContextForCapability } from "@/lib/ai/runtime-context";
@@ -264,7 +265,7 @@ function validatePolicy(policy: AIExecutionPolicy): void {
   }
 }
 
-async function executeWithLedger<T>(input: {
+interface LedgerExecutionInput<T> {
   capability: AICapability;
   snapshot: ResolvedModelSnapshot;
   resolvedReasoningEffort?: string;
@@ -277,8 +278,14 @@ async function executeWithLedger<T>(input: {
   validate?: (output: T) => boolean;
   providerConcurrencyLimit?: number;
   runRepository: AIRunRepository;
-}): Promise<AIExecutionResult<T>> {
-  if (isUpdateMaintenance()) {
+}
+
+function executeWithLedger<T>(input: LedgerExecutionInput<T>): Promise<AIExecutionResult<T>> {
+  return trackAIExecution(recordExecution(input));
+}
+
+async function recordExecution<T>(input: LedgerExecutionInput<T>): Promise<AIExecutionResult<T>> {
+  if (isUpdateInstalling()) {
     throw new Error("Switchy is updating. Try again after it restarts.");
   }
   const runId = await input.runRepository.create({
@@ -373,10 +380,10 @@ async function executeWithLedger<T>(input: {
         const generationSignal = AbortSignal.any([composed.signal, AbortSignal.timeout(input.execution.policy.timeoutMs)]);
         let result: ProviderCallResult<T>;
         try {
-          result = await input.perform(
-            attempt,
-            generationSignal,
-            recordTelemetry
+          result = await runUntilAborted(generationSignal, () =>
+            input.perform(attempt, generationSignal, (telemetry) => {
+              if (!generationSignal.aborted) recordTelemetry(telemetry);
+            })
           );
           generationSignal.throwIfAborted();
           permit?.success();

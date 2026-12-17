@@ -115,6 +115,7 @@ export class LocalScrapeQueueService {
         return summary;
       },
       getNextRunAt: (summary) => summary.nextAvailableAt,
+      reconcileIntervalMs: 60_000,
       failureRetryMs: DISPATCH_FAILURE_RETRY_MS,
       onError: (error) => {
         setScrapeQueueRecovery("failed");

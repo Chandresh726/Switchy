@@ -339,6 +339,10 @@ export class DrizzleLocalScrapeQueueRepository implements ILocalScrapeQueueRepos
   async recoverExpired(now: Date): Promise<QueueRecoveryResult> {
     return this.retryBusy(() =>
       this.database.transaction((tx) => {
+        const abandoned = and(
+          eq(scrapeQueueItems.status, "running"),
+          or(isNull(scrapeQueueItems.leaseExpiresAt), lte(scrapeQueueItems.leaseExpiresAt, now))
+        );
         const cancelled = tx
           .update(scrapeQueueItems)
           .set({
@@ -351,9 +355,8 @@ export class DrizzleLocalScrapeQueueRepository implements ILocalScrapeQueueRepos
           })
           .where(
             and(
-              eq(scrapeQueueItems.status, "running"),
-              lte(scrapeQueueItems.leaseExpiresAt, now),
-              eq(scrapeQueueItems.cancelRequested, true)
+              eq(scrapeQueueItems.cancelRequested, true),
+              or(eq(scrapeQueueItems.status, "queued"), abandoned)
             )
           )
           .returning({ id: scrapeQueueItems.id })
@@ -371,8 +374,7 @@ export class DrizzleLocalScrapeQueueRepository implements ILocalScrapeQueueRepos
           })
           .where(
             and(
-              eq(scrapeQueueItems.status, "running"),
-              lte(scrapeQueueItems.leaseExpiresAt, now),
+              or(eq(scrapeQueueItems.status, "queued"), abandoned),
               gte(scrapeQueueItems.attemptCount, scrapeQueueItems.maxAttempts)
             )
           )
@@ -391,8 +393,7 @@ export class DrizzleLocalScrapeQueueRepository implements ILocalScrapeQueueRepos
           })
           .where(
             and(
-              eq(scrapeQueueItems.status, "running"),
-              lte(scrapeQueueItems.leaseExpiresAt, now),
+              abandoned,
               lt(scrapeQueueItems.attemptCount, scrapeQueueItems.maxAttempts),
               eq(scrapeQueueItems.cancelRequested, false)
             )

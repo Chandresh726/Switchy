@@ -302,7 +302,7 @@ function markFailedRunForRecovery(scheduledFor: Date): void {
   db.transaction((tx) => appendPendingRecovery(tx, scheduledFor), { behavior: "immediate" });
 }
 
-async function recordMissedExecution(scheduledFor: Date): Promise<boolean> {
+async function recordMissedExecution(scheduledFor: Date, reason = MISSED_RUN_REASON): Promise<boolean> {
   return db.transaction((tx) => {
     // Serialized with queue writes; an occurrence already represented in history
     // must not generate a second missed record or recovery request.
@@ -322,7 +322,7 @@ async function recordMissedExecution(scheduledFor: Date): Promise<boolean> {
       totalJobsAdded: 0,
       totalJobsFiltered: 0,
       totalJobsArchived: 0,
-      skipReason: MISSED_RUN_REASON,
+      skipReason: reason,
       scheduledForAt: scheduledFor,
       startedAt: scheduledFor,
       completedAt: scheduledFor,
@@ -801,6 +801,11 @@ async function runScheduledRefresh(scheduledForAt?: Date): Promise<void> {
   if (!await getSchedulerEnabled()) {
     stopScheduler();
     logRuntimeEvent("scheduler", "scheduler_run_skipped", { code: "disabled" });
+    return;
+  }
+
+  if (isUpdateMaintenance()) {
+    await recordMissedExecution(scheduledForAt ?? new Date(), "Deferred while Switchy was updating.");
     return;
   }
 

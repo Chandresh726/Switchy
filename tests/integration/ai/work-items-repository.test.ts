@@ -74,6 +74,25 @@ describe("generic local AI work repository", () => {
     expect(database.select().from(matchSessionJobs).get()).toMatchObject({ analysisStatus: "failed", matchStatus: "failed", errorCode: "work_interrupted" });
   });
 
+  it("settles orphaned match sessions and reclaims work with no lease", async () => {
+    const { database } = harness.createDatabase();
+    const company = insertCompany(database);
+    const job = database.insert(jobs).values({ companyId: company.id, title: "Role", url: "https://example.test/recovery" }).returning().get();
+    for (const id of ["orphaned", "missing-lease"]) {
+      enqueueMatchWork(database, { id, jobIds: [job.id], triggerSource: "manual" });
+    }
+    database.delete(aiWorkItems).where(eq(aiWorkItems.id, "orphaned")).run();
+    database.update(aiWorkItems).set({ status: "running", attemptCount: 1, leaseExpiresAt: null })
+      .where(eq(aiWorkItems.id, "missing-lease")).run();
+    await new DrizzleAIWorkStore(database).recoverExpired(new Date());
+    expect(database.select().from(matchSessions).where(eq(matchSessions.id, "orphaned")).get())
+      .toMatchObject({ status: "failed", jobsFailed: 1 });
+    expect(database.select().from(matchSessionJobs).where(eq(matchSessionJobs.sessionId, "orphaned")).get())
+      .toMatchObject({ analysisStatus: "failed", matchStatus: "failed" });
+    expect(database.select().from(aiWorkItems).get())
+      .toMatchObject({ status: "queued", attemptCount: 1, lastErrorCode: "lease_expired" });
+  });
+
   it("creates a match session and validated work item atomically", () => {
     const { database } = harness.createDatabase();
     const company = insertCompany(database);

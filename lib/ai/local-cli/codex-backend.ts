@@ -140,6 +140,7 @@ export class CodexCLIBackend implements AIGenerationBackend {
   private version?: string;
   private activeOperations = 0;
   private restartWhenIdle = false;
+  private readonly deferredCleanup = new Set<string>();
   private readonly reasoningEffortsByModel = new Map<string, string[]>();
 
   constructor(
@@ -451,8 +452,15 @@ export class CodexCLIBackend implements AIGenerationBackend {
       input.signal.removeEventListener("abort", onAbort);
       await interruption;
       disposers.forEach((dispose) => dispose());
-      await rm(cwd, { recursive: true, force: true });
-      this.endOperation();
+      try {
+        await rm(cwd, { recursive: true, force: true });
+      } catch (error) {
+        // A live Codex thread can hold its working directory open on Windows.
+        this.deferredCleanup.add(cwd);
+        console.warn("[Codex CLI] Deferred temporary directory cleanup:", (error as NodeJS.ErrnoException).code);
+      } finally {
+        this.endOperation();
+      }
     }
   }
 
@@ -467,10 +475,10 @@ export class CodexCLIBackend implements AIGenerationBackend {
     if (this.activeOperations > 0) return;
     if (this.restartWhenIdle) {
       this.restartWhenIdle = false;
-      this.client.stop();
+      this.stopClient();
       return;
     }
-    this.idleTimer = setTimeout(() => this.client.stop(), this.idleShutdownMs);
+    this.idleTimer = setTimeout(() => this.stopClient(), this.idleShutdownMs);
     this.idleTimer.unref?.();
   }
 
@@ -478,7 +486,17 @@ export class CodexCLIBackend implements AIGenerationBackend {
     this.restartWhenIdle = true;
     if (this.activeOperations === 0) {
       this.restartWhenIdle = false;
-      this.client.stop();
+      this.stopClient();
+    }
+  }
+
+  private stopClient(): void {
+    this.client.stop();
+    for (const cwd of this.deferredCleanup) {
+      this.deferredCleanup.delete(cwd);
+      void rm(cwd, { recursive: true, force: true, maxRetries: 6 }).catch((error: NodeJS.ErrnoException) => {
+        console.warn("[Codex CLI] Temporary directory cleanup failed:", error.code);
+      });
     }
   }
 }

@@ -1,5 +1,5 @@
 import { isUpdateMaintenance } from "@/lib/runtime/update-maintenance";
-import { createAbortError } from "./cancellation";
+import { createAbortError, runUntilAborted } from "./cancellation";
 
 import { resolveRetryDelay } from "./retry-policy";
 
@@ -98,6 +98,7 @@ export interface LocalLeasedWorkRunnerConfig {
   concurrency: number;
   leaseDurationMs: number;
   heartbeatIntervalMs: number;
+  attemptTimeoutMs: number;
   maxClockGapMs: number;
   baseRetryDelayMs: number;
   maxRetryDelayMs: number;
@@ -112,6 +113,7 @@ const DEFAULT_LOCAL_LEASED_WORK_RUNNER_CONFIG: LocalLeasedWorkRunnerConfig = {
   concurrency: 3,
   leaseDurationMs: 2 * 60 * 1000,
   heartbeatIntervalMs: 15 * 1000,
+  attemptTimeoutMs: 15 * 60 * 1000,
   maxClockGapMs: 60 * 1000,
   baseRetryDelayMs: 5 * 1000,
   maxRetryDelayMs: 5 * 60 * 1000,
@@ -201,7 +203,7 @@ export class LocalLeasedWorkRunner<
             );
             if (!item) return;
             summary.claimed += 1;
-            if (this.stopRequested || Date.now() < this.resumeNotBefore) {
+            if (this.stopRequested || isUpdateMaintenance() || Date.now() < this.resumeNotBefore) {
               const now = new Date();
               const released = await this.repository.release(
                 item.id,
@@ -230,6 +232,9 @@ export class LocalLeasedWorkRunner<
       );
       if (failedWorker) throw failedWorker.reason;
       summary.nextAvailableAt = await this.repository.getNextAvailableAt();
+      if (summary.nextAvailableAt && isUpdateMaintenance()) {
+        summary.nextAvailableAt = new Date(Math.max(summary.nextAvailableAt.getTime(), Date.now() + 5_000));
+      }
       if (summary.nextAvailableAt && this.resumeNotBefore > Date.now()) {
         summary.nextAvailableAt = new Date(Math.max(
           summary.nextAvailableAt.getTime(), this.resumeNotBefore
@@ -316,15 +321,21 @@ export class LocalLeasedWorkRunner<
         if (monitorPromise === currentMonitor) monitorPromise = null;
       });
     }, this.config.heartbeatIntervalMs);
+    const deadline = setTimeout(() => {
+      controller.abort(new DOMException("Queue work attempt timed out.", "TimeoutError"));
+    }, this.config.attemptTimeoutMs);
 
     try {
-      const result = await this.handler(item, { signal: controller.signal, workerId });
-      if (controller.signal.aborted) throw createAbortError(controller.signal);
+      const result = await runUntilAborted(controller.signal, () =>
+        this.handler(item, { signal: controller.signal, workerId })
+      );
+      controller.signal.throwIfAborted();
       cancellationRequested = await this.repository.isCancellationRequested(item.id, workerId);
       if (cancellationRequested) {
         controller.abort(new DOMException("Queue item cancelled", "AbortError"));
         throw createAbortError(controller.signal);
       }
+      controller.signal.throwIfAborted();
       const resultJson = this.serializeResult(result);
       const completed = await this.repository.complete(item.id, workerId, resultJson, new Date());
       if (!completed) {
@@ -413,6 +424,7 @@ export class LocalLeasedWorkRunner<
     } finally {
       monitorStopped = true;
       clearInterval(monitorTimer);
+      clearTimeout(deadline);
       await monitorPromise;
       this.activeControllers.delete(item.id);
       if (this.onItemStateChange) {

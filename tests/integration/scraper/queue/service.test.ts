@@ -200,6 +200,23 @@ describe("LocalScrapeQueueService", () => {
     }
   });
 
+  it("reconciles scrape sessions with missing leases or queued cancellations", async () => {
+    const database = createTestDatabase();
+    const company = database.insert(companies).values({ name: "One", careersUrl: "https://example.com/one" }).returning().get();
+    const repository = new DrizzleLocalScrapeQueueRepository(database);
+    for (const sessionId of ["missing-lease", "queued-cancellation"]) {
+      await repository.createSessionAndEnqueue({ sessionId, triggerSource: "manual", companyIds: [company.id], maxAttempts: 1 });
+    }
+    database.update(scrapeQueueItems).set({ status: "running", attemptCount: 1, leaseExpiresAt: null })
+      .where(eq(scrapeQueueItems.sessionId, "missing-lease")).run();
+    database.update(scrapeQueueItems).set({ cancelRequested: true })
+      .where(eq(scrapeQueueItems.sessionId, "queued-cancellation")).run();
+    const { service, scrapeCompany } = createService(database, { queueRepository: repository });
+    expect(await service.recoverPending()).toMatchObject({ recovered: { failed: 1, cancelled: 1 } });
+    expect(scrapeCompany).not.toHaveBeenCalled();
+    expect(database.select().from(scrapeSessions).where(eq(scrapeSessions.status, "in_progress")).all()).toHaveLength(0);
+  });
+
   it("preserves the completed batch contract while executing through durable queue items", async () => {
     const database = createTestDatabase();
     const storedCompanies = database

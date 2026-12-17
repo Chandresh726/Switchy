@@ -1,4 +1,5 @@
 import { chmodSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 
 import { eq } from "drizzle-orm";
@@ -7,6 +8,10 @@ import { z } from "zod";
 import * as openCodeClient from "@opencode/client";
 
 vi.mock("@/lib/db", () => ({ db: {} }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
 vi.mock("@/lib/ai/runtime-context", () => ({
   resolveAIContextForCapability: vi.fn(),
 }));
@@ -54,6 +59,20 @@ function versions(name: string) {
 }
 
 describe("local CLI capability integration", () => {
+  it("keeps a completed Codex result when Windows delays directory cleanup", async () => {
+    const codex = new CodexCLIBackend(codexExecutable);
+    localCLIBackends.push(codex);
+    vi.mocked(rm).mockRejectedValueOnce(Object.assign(new Error("Directory in use"), { code: "EBUSY" }));
+    await expect(codex.generateText({
+      instructions: "", prompt: "test", modelId: "gpt-visible",
+      signal: AbortSignal.timeout(5_000), timeoutMs: 5_000,
+    })).resolves.toMatchObject({ output: "streamed text" });
+    const [cwd] = vi.mocked(rm).mock.lastCall!;
+    codex.retire();
+    expect(rm).toHaveBeenLastCalledWith(cwd, expect.objectContaining({ maxRetries: 6 }));
+    await vi.mocked(rm).mock.results.at(-1)?.value;
+  });
+
   it("runs matching, writing, and resume work with durable sanitized provenance", async () => {
     const { database, path: databasePath } = harness.createDatabase();
     const runRepository = createAIRunRepository(database);

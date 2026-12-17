@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import {
@@ -9,6 +9,7 @@ import {
   matchLogs,
   matchSessionJobs,
   matchSessions,
+  scrapeMatchOutbox,
   scrapingLogs,
   type AIWorkItem,
 } from "@/lib/db/schema";
@@ -98,10 +99,9 @@ function terminalSessionStatus(result: MatchWorkResult): "completed" | "failed" 
 
 function projectScrapingLog(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-  payloadJson: string,
+  scrapingLogId: number | null,
   values: Partial<typeof scrapingLogs.$inferInsert>
 ): void {
-  const scrapingLogId = parseMatchWorkPayload(payloadJson).scrapingLogId;
   if (scrapingLogId) {
     tx.update(scrapingLogs).set(values).where(eq(scrapingLogs.id, scrapingLogId)).run();
   }
@@ -355,7 +355,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         eq(aiWorkItems.cancelRequested, false)
       )).returning().get();
       if (!claimed) return null;
-      projectScrapingLog(tx, claimed.payloadJson, { matcherStatus: "in_progress" });
+      projectScrapingLog(tx, claimed.scrapingLogId, { matcherStatus: "in_progress" });
       return claimed;
     }, { behavior: "immediate" }));
   }
@@ -425,7 +425,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
     now: Date
   ) {
     return this.retryBusy(() => this.database.transaction((tx) => {
-      const owned = tx.select({ payloadJson: aiWorkItems.payloadJson })
+      const owned = tx.select({ scrapingLogId: aiWorkItems.scrapingLogId })
         .from(aiWorkItems).where(ownedWork(itemId, workerId)).limit(1).get();
       if (!owned) return false;
       const updated = tx.update(matchSessions).set({
@@ -440,7 +440,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         inArray(matchSessions.status, ["queued", "in_progress"])
       )).returning({ id: matchSessions.id }).get();
       if (!updated) return false;
-      projectScrapingLog(tx, owned.payloadJson, {
+      projectScrapingLog(tx, owned.scrapingLogId, {
         matcherStatus: "in_progress",
         matcherJobsCompleted: completedCount(checkpoint),
         matcherErrorCount: checkpoint.failed,
@@ -478,7 +478,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         lastError: null,
         completedAt: now,
         updatedAt: now,
-      }).where(ownedWork(itemId, workerId)).returning({ payloadJson: aiWorkItems.payloadJson }).get();
+      }).where(ownedWork(itemId, workerId)).returning({ scrapingLogId: aiWorkItems.scrapingLogId }).get();
       if (!updated) return false;
       const status = terminalSessionStatus(result);
       tx.update(matchSessions).set({
@@ -490,7 +490,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         completedAt: now,
       }).where(eq(matchSessions.id, itemId)).run();
       settleUnfinishedTerminalPipeline(tx, itemId, now);
-      projectScrapingLog(tx, updated.payloadJson, {
+      projectScrapingLog(tx, updated.scrapingLogId, {
         matcherStatus: status,
         matcherJobsCompleted: result.total,
         matcherErrorCount: result.failed,
@@ -556,71 +556,48 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         jobId: matchLogs.jobId,
         status: matchLogs.status,
       }).from(matchLogs).where(eq(matchLogs.sessionId, sessionId)).all());
-      tx.update(aiWorkItems).set({
-        status: "cancelled",
-        cancelRequested: true,
-        workerId: null,
-        lockedAt: null,
-        leaseExpiresAt: null,
-        completedAt: now,
-        updatedAt: now,
-      }).where(eq(aiWorkItems.id, work.id)).run();
-      tx.update(matchSessions).set({
-        status: "cancelled",
-        jobsCompleted: completedCount(checkpoint),
-        jobsSucceeded: checkpoint.succeeded,
-        jobsFailed: checkpoint.failed,
-        errorCount: checkpoint.failed,
-        completedAt: now,
-      }).where(eq(matchSessions.id, sessionId)).run();
-      settleCancelledPipeline(tx, sessionId, now);
-      projectScrapingLog(tx, work.payloadJson, {
-        matcherStatus: "failed",
-        matcherJobsCompleted: completedCount(checkpoint),
-        matcherErrorCount: checkpoint.failed,
-      });
+      this.cancelWork(tx, work, checkpoint, now);
       return { exists: true, stopped: true, status: "cancelled" };
     }, { behavior: "immediate" }));
   }
 
   async recoverExpired(now: Date) {
     return this.retryBusy(() => this.database.transaction((tx) => {
-      const stale = tx.select({ sessionId: matchSessionJobs.sessionId, jobId: matchSessionJobs.jobId,
-        analysisStatus: matchSessionJobs.analysisStatus, matchStatus: matchSessionJobs.matchStatus })
+      const orphaned = tx.select({ id: matchSessions.id, total: matchSessions.jobsTotal })
+        .from(matchSessions)
+        .leftJoin(aiWorkItems, and(eq(aiWorkItems.matchSessionId, matchSessions.id),
+          eq(aiWorkItems.workType, "match_jobs"), inArray(aiWorkItems.status, ["queued", "running"])))
+        .leftJoin(scrapeMatchOutbox, and(eq(scrapeMatchOutbox.id, matchSessions.id),
+          inArray(scrapeMatchOutbox.status, ["pending", "running"])))
+        .where(and(inArray(matchSessions.status, ["queued", "in_progress"]),
+          isNull(aiWorkItems.id), isNull(scrapeMatchOutbox.id))).all();
+      for (const session of orphaned) {
+        const checkpoint = summarizeCheckpoints(tx.select({ jobId: matchLogs.jobId, status: matchLogs.status })
+          .from(matchLogs).where(eq(matchLogs.sessionId, session.id)).all());
+        const total = Math.max(session.total ?? 0, completedCount(checkpoint));
+        const failed = total - checkpoint.succeeded;
+        tx.update(matchSessions).set({
+          status: total > 0 && checkpoint.succeeded === total ? "completed" : "failed",
+          jobsTotal: total, jobsCompleted: total, jobsSucceeded: checkpoint.succeeded,
+          jobsFailed: failed, errorCount: failed, completedAt: now,
+        }).where(eq(matchSessions.id, session.id)).run();
+      }
+      const stale = tx.selectDistinct({ sessionId: matchSessionJobs.sessionId })
         .from(matchSessionJobs).innerJoin(matchSessions, eq(matchSessions.id, matchSessionJobs.sessionId))
         .where(and(inArray(matchSessions.status, ["completed", "failed", "cancelled"]),
           or(
             inArray(matchSessionJobs.analysisStatus, ["queued", "analyzing"]),
             inArray(matchSessionJobs.matchStatus, ["blocked", "queued", "matching"])
           ))).all();
-      for (const row of stale) {
-        const analysisFailed = ["queued", "analyzing"].includes(row.analysisStatus);
-        tx.update(matchSessionJobs).set({
-          ...(analysisFailed ? { analysisStatus: "failed" as const, analysisCompletedAt: now } : {}),
-          matchStatus: "failed",
-          matchCompletedAt: now,
-          errorStage: analysisFailed ? "analysis" : "matching",
-          errorCode: "work_interrupted",
-          errorMessage: "This session ended before the job completed.",
-          updatedAt: now,
-        }).where(and(eq(matchSessionJobs.sessionId, row.sessionId), eq(matchSessionJobs.jobId, row.jobId))).run();
-      }
-      const cancelledQueued = tx.select().from(aiWorkItems).where(and(
-        eq(aiWorkItems.workType, "match_jobs"),
-        eq(aiWorkItems.status, "queued"),
-        eq(aiWorkItems.cancelRequested, true)
-      )).all();
-      for (const item of cancelledQueued) {
-        const checkpoint = summarizeCheckpoints(tx.select({
-          jobId: matchLogs.jobId,
-          status: matchLogs.status,
-        }).from(matchLogs).where(eq(matchLogs.sessionId, item.id)).all());
-        this.cancelRecovered(tx, item, checkpoint, now);
-      }
+      for (const row of stale) settleUnfinishedTerminalPipeline(tx, row.sessionId, now);
       const expired = tx.select().from(aiWorkItems).where(and(
         eq(aiWorkItems.workType, "match_jobs"),
-        eq(aiWorkItems.status, "running"),
-        lte(aiWorkItems.leaseExpiresAt, now)
+        or(
+          and(eq(aiWorkItems.status, "running"),
+            or(isNull(aiWorkItems.leaseExpiresAt), lte(aiWorkItems.leaseExpiresAt, now))),
+          and(eq(aiWorkItems.status, "queued"),
+            or(eq(aiWorkItems.cancelRequested, true), gte(aiWorkItems.attemptCount, aiWorkItems.maxAttempts)))
+        )
       )).all();
       for (const item of expired) {
         const checkpoint = summarizeCheckpoints(tx.select({
@@ -639,7 +616,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
             updatedAt: now,
           }).where(eq(aiWorkItems.id, item.id)).run();
         } else if (item.cancelRequested) {
-          this.cancelRecovered(tx, item, checkpoint, now);
+          this.cancelWork(tx, item, checkpoint, now);
         } else if (item.attemptCount < item.maxAttempts) {
           tx.update(aiWorkItems).set({
             status: "queued",
@@ -653,7 +630,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
           }).where(eq(aiWorkItems.id, item.id)).run();
           tx.update(matchSessions).set({ status: "queued" })
             .where(eq(matchSessions.id, item.id)).run();
-          projectScrapingLog(tx, item.payloadJson, { matcherStatus: "pending" });
+          projectScrapingLog(tx, item.scrapingLogId, { matcherStatus: "pending" });
         } else {
           this.failRecovered(tx, item, checkpoint, now);
         }
@@ -671,7 +648,8 @@ export class DrizzleAIWorkStore implements AIWorkStore {
       )).orderBy(asc(aiWorkItems.availableAt)).limit(1),
       this.database.select({ at: aiWorkItems.leaseExpiresAt }).from(aiWorkItems).where(and(
         eq(aiWorkItems.workType, "match_jobs"),
-        eq(aiWorkItems.status, "running")
+        eq(aiWorkItems.status, "running"),
+        isNotNull(aiWorkItems.leaseExpiresAt)
       )).orderBy(asc(aiWorkItems.leaseExpiresAt)).limit(1),
     ]);
     const dates = [queued[0]?.at, running[0]?.at].filter((value): value is Date => value instanceof Date);
@@ -687,7 +665,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
     failed: number
   ) {
     return this.retryBusy(() => this.database.transaction((tx) => {
-      const owned = tx.select({ payloadJson: aiWorkItems.payloadJson })
+      const owned = tx.select({ scrapingLogId: aiWorkItems.scrapingLogId })
         .from(aiWorkItems).where(ownedWork(itemId, workerId)).limit(1).get();
       if (!owned) return false;
       const updated = tx.update(matchSessions).set({
@@ -701,7 +679,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         inArray(matchSessions.status, ["queued", "in_progress"])
       )).returning({ id: matchSessions.id }).get();
       if (!updated) return false;
-      projectScrapingLog(tx, owned.payloadJson, {
+      projectScrapingLog(tx, owned.scrapingLogId, {
         matcherStatus: status === "queued" ? "pending" : "in_progress",
         matcherJobsCompleted: completed,
         matcherErrorCount: failed,
@@ -731,7 +709,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         updatedAt: now,
         ...(attemptCount === undefined ? {} : { attemptCount }),
       }).where(ownedWork(itemId, workerId)).returning({
-        payloadJson: aiWorkItems.payloadJson,
+        scrapingLogId: aiWorkItems.scrapingLogId,
       }).get();
       if (!updated) return false;
 
@@ -754,7 +732,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         eq(matchSessions.id, itemId),
         inArray(matchSessions.status, ["queued", "in_progress"])
       )).run();
-      projectScrapingLog(tx, updated.payloadJson, {
+      projectScrapingLog(tx, updated.scrapingLogId, {
         matcherStatus: "pending",
         matcherJobsCompleted: completedCount(checkpoint),
         matcherErrorCount: checkpoint.failed,
@@ -775,13 +753,15 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         lastError: sanitized.message,
         completedAt: now,
         updatedAt: now,
-      }).where(ownedWork(itemId, workerId)).returning({ payloadJson: aiWorkItems.payloadJson }).get();
+      }).where(ownedWork(itemId, workerId)).returning({
+        payloadJson: aiWorkItems.payloadJson, scrapingLogId: aiWorkItems.scrapingLogId,
+      }).get();
       if (!updated) return false;
       const checkpoint = summarizeCheckpoints(tx.select({
         jobId: matchLogs.jobId,
         status: matchLogs.status,
       }).from(matchLogs).where(eq(matchLogs.sessionId, itemId)).all());
-      this.projectTerminalFailure(tx, itemId, updated.payloadJson, checkpoint, now, sanitized.message, sanitized.code);
+      this.projectTerminalFailure(tx, itemId, updated, checkpoint, now, sanitized.message, sanitized.code);
       return true;
     }, { behavior: "immediate" }));
   }
@@ -796,7 +776,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         leaseExpiresAt: null,
         completedAt: now,
         updatedAt: now,
-      }).where(ownedWork(itemId, workerId)).returning({ payloadJson: aiWorkItems.payloadJson }).get();
+      }).where(ownedWork(itemId, workerId)).returning({ scrapingLogId: aiWorkItems.scrapingLogId }).get();
       if (!updated) return false;
       const checkpoint = summarizeCheckpoints(tx.select({
         jobId: matchLogs.jobId,
@@ -811,7 +791,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         completedAt: now,
       }).where(eq(matchSessions.id, itemId)).run();
       settleCancelledPipeline(tx, itemId, now);
-      projectScrapingLog(tx, updated.payloadJson, {
+      projectScrapingLog(tx, updated.scrapingLogId, {
         matcherStatus: "failed",
         matcherJobsCompleted: completedCount(checkpoint),
         matcherErrorCount: checkpoint.failed,
@@ -839,7 +819,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
     this.projectTerminalFailure(
       tx,
       item.id,
-      item.payloadJson,
+      item,
       checkpoint,
       now,
       "Local AI work exhausted its retry attempts.",
@@ -847,14 +827,16 @@ export class DrizzleAIWorkStore implements AIWorkStore {
     );
   }
 
-  private cancelRecovered(
+  private cancelWork(
     tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
     item: AIWorkItem,
     checkpoint: MatchCheckpoint,
     now: Date
   ) {
+    const sessionId = item.matchSessionId ?? item.id;
     tx.update(aiWorkItems).set({
       status: "cancelled",
+      cancelRequested: true,
       workerId: null,
       lockedAt: null,
       leaseExpiresAt: null,
@@ -868,9 +850,9 @@ export class DrizzleAIWorkStore implements AIWorkStore {
       jobsFailed: checkpoint.failed,
       errorCount: checkpoint.failed,
       completedAt: now,
-    }).where(eq(matchSessions.id, item.id)).run();
-    settleCancelledPipeline(tx, item.id, now);
-    projectScrapingLog(tx, item.payloadJson, {
+    }).where(eq(matchSessions.id, sessionId)).run();
+    settleCancelledPipeline(tx, sessionId, now);
+    projectScrapingLog(tx, item.scrapingLogId, {
       matcherStatus: "failed",
       matcherJobsCompleted: completedCount(checkpoint),
       matcherErrorCount: checkpoint.failed,
@@ -880,15 +862,22 @@ export class DrizzleAIWorkStore implements AIWorkStore {
   private projectTerminalFailure(
     tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
     sessionId: string,
-    payloadJson: string,
+    item: Pick<AIWorkItem, "payloadJson" | "scrapingLogId">,
     checkpoint: MatchCheckpoint,
     now: Date,
     message: string,
     errorCode = "queue_failed"
   ) {
     const resolvedErrorCode = errorCode || "queue_failed";
-    const payload = parseMatchWorkPayload(payloadJson);
-    const pending = payload.jobIds.filter((jobId) => !checkpoint.completedJobIds.includes(jobId));
+    let jobIds: number[];
+    try {
+      jobIds = parseMatchWorkPayload(item.payloadJson).jobIds;
+    } catch {
+      jobIds = tx.select({ id: matchSessionJobs.jobId }).from(matchSessionJobs)
+        .where(eq(matchSessionJobs.sessionId, sessionId)).all().map((job) => job.id);
+    }
+    const completedJobs = new Set(checkpoint.completedJobIds);
+    const pending = jobIds.filter((jobId) => !completedJobs.has(jobId));
     const existingJobs = existingJobIdSet(tx, pending);
     for (const chunk of chunkSqliteParameters(pending)) {
       tx.update(matchSessionJobs).set({
@@ -929,7 +918,9 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         }).run();
       }
     }
-    const failed = checkpoint.failed + pending.length;
+    const session = tx.select({ total: matchSessions.jobsTotal }).from(matchSessions)
+      .where(eq(matchSessions.id, sessionId)).get();
+    const failed = Math.max(checkpoint.failed + pending.length, (session?.total ?? 0) - checkpoint.succeeded);
     tx.update(matchSessions).set({
       status: "failed",
       jobsCompleted: checkpoint.succeeded + failed,
@@ -938,7 +929,7 @@ export class DrizzleAIWorkStore implements AIWorkStore {
       errorCount: failed,
       completedAt: now,
     }).where(eq(matchSessions.id, sessionId)).run();
-    projectScrapingLog(tx, payloadJson, {
+    projectScrapingLog(tx, item.scrapingLogId, {
       matcherStatus: "failed",
       matcherJobsCompleted: checkpoint.succeeded + failed,
       matcherErrorCount: failed,

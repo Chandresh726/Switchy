@@ -32,6 +32,7 @@ const DEFAULT_CONFIG = {
   concurrency: MAX_DURABLE_MATCH_WORKERS,
   leaseDurationMs: 2 * 60 * 1000,
   heartbeatIntervalMs: 15 * 1000,
+  attemptTimeoutMs: 30 * 60 * 1000,
   baseRetryDelayMs: 5 * 1000,
   maxRetryDelayMs: 5 * 60 * 1000,
   rateLimitMaxAgeMs: 15 * 60 * 1000,
@@ -81,6 +82,7 @@ function createScheduledAIWorkDispatcher() {
       return summary;
     },
     getNextRunAt: (summary) => summary.nextAvailableAt,
+    reconcileIntervalMs: 60_000,
     failureRetryMs: DEFAULT_CONFIG.baseRetryDelayMs,
     onError: (error) => {
       setMatcherDispatchRecovery("failed");

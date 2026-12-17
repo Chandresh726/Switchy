@@ -14,7 +14,6 @@ export const MatchWorkPayloadSchema = z.object({
   ]),
   companyId: z.number().int().positive().nullable().optional(),
   scrapingLogId: z.number().int().positive().nullable().optional(),
-  legacyOutboxId: z.string().min(1).nullable().optional(),
 });
 export type MatchWorkPayload = z.infer<typeof MatchWorkPayloadSchema>;
 
@@ -35,7 +34,6 @@ export interface CreateAIWorkRecordsInput {
   triggerSource: MatchWorkPayload["triggerSource"];
   companyId?: number | null;
   scrapingLogId?: number | null;
-  legacyOutboxId?: string | null;
   now: Date;
   maxAttempts?: number;
 }
@@ -49,7 +47,6 @@ export function createAIWorkRecords(input: CreateAIWorkRecordsInput): {
     triggerSource: input.triggerSource,
     companyId: input.companyId ?? null,
     scrapingLogId: input.scrapingLogId ?? null,
-    legacyOutboxId: input.legacyOutboxId ?? null,
   });
   return {
     session: {

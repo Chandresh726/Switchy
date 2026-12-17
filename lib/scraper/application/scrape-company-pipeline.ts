@@ -16,6 +16,7 @@ import {
 import type { ScrapeSettingsProvider } from "@/lib/scraper/settings/provider";
 import { ScraperLogger } from "@/lib/scraper/utils/logger";
 import { formatJobLocation } from "@/lib/jobs/locations";
+import { runUntilAborted } from "@/lib/runtime/cancellation";
 
 import { selectFreshJobIdentities } from "../services/job-refresh-policy";
 import { DescriptionRefreshBudget } from "../services/description-refresh-budget";
@@ -70,7 +71,7 @@ export interface ScrapeCompanyRequest {
   canDeferRateLimit?: (retryAfterMs?: number) => boolean;
 }
 
-type ScrapeAttemptTracking = Pick<ScrapeCompanyRequest, "attemptCount" | "maxAttempts" | "canDeferRateLimit">;
+type ScrapeAttemptTracking = Pick<ScrapeCompanyRequest, "attemptCount" | "maxAttempts" | "canDeferRateLimit" | "signal">;
 
 interface ScrapeExecutionResult {
   outcome: ScrapeOutcome;
@@ -173,11 +174,13 @@ export class ScrapeCompanyPipeline {
       );
 
       fetchStartedAt = Date.now();
-      const scraperResult = await this.registry.scrape(
+      const fetchJobs = () => this.registry.scrape(
         careersUrl,
         platform ?? undefined,
         scraperOptions
       );
+      const scraperResult = await (options.signal ? runUntilAborted(options.signal, fetchJobs) : fetchJobs());
+      options.signal?.throwIfAborted();
       fetchDuration = Date.now() - fetchStartedAt;
       processingStartedAt = Date.now();
 
@@ -205,6 +208,7 @@ export class ScrapeCompanyPipeline {
         ...executionResult,
       });
     } catch (error) {
+      options.signal?.throwIfAborted();
       const failure = createFailureFromUnknown(error).error;
       const endsRateLimitNow = this.endsRateLimitNow(failure, options);
       const errorMessage = this.withRateLimitOutcome(
@@ -339,7 +343,7 @@ export class ScrapeCompanyPipeline {
       logger,
       tracking,
     } = params;
-    const { attemptCount, maxAttempts } = tracking;
+    const { attemptCount, maxAttempts, signal } = tracking;
 
     const outcome = this.resolveScrapeOutcome(scraperResult);
 
@@ -466,6 +470,7 @@ export class ScrapeCompanyPipeline {
     const scraperWarnings = [ ...(scraperResult.issues?.map((issue) => issue.message) ?? []),
       ...(archival.warning ? [archival.warning] : [])];
     const jobsFiltered = filterResult.filteredOut + (scraperResult.earlyFiltered?.total || 0);
+    signal?.throwIfAborted();
     const persistenceStartedAtMs = Date.now();
     const persistenceResult = await this.repository.persistScrapeResult({
       companyId,

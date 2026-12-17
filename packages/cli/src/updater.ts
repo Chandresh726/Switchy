@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { cp, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { isRecordedProcessActive } from "../../../lib/runtime/process-identity.js";
 import { pruneInstallArtifacts } from "./cleanup.js";
@@ -24,15 +25,21 @@ async function appRequest(paths: SwitchyPaths, route: string, method = "GET"): P
   });
 }
 
-async function applicationIsIdle(paths: SwitchyPaths): Promise<boolean> {
-  if (!await getRunningProcess(paths)) return true;
+interface ApplicationActivity {
+  idle: boolean;
+  canDrain?: boolean;
+  draining?: boolean;
+  blocker?: string | null;
+}
+
+async function getApplicationActivity(paths: SwitchyPaths): Promise<ApplicationActivity> {
+  if (!await getRunningProcess(paths)) return { idle: true };
   const response = await appRequest(paths, "activity");
   if (response.status === 404) {
     throw new Error("This older Switchy version needs a one-time stopped upgrade. Run switchy stop, then switchy update.");
   }
   if (!response.ok) throw new Error("Could not check active Switchy work");
-  const result = await response.json() as { idle?: unknown };
-  return result.idle === true;
+  return await response.json() as ApplicationActivity;
 }
 
 interface RuntimeLockRecord {
@@ -174,19 +181,46 @@ export async function installUpdate(paths: SwitchyPaths, version: string, manual
     if (!manual && !preferences.automaticUpdates) return false;
     // Prepare while the app is in use; only activation needs an idle app.
     const directory = await prepareUpdate(paths, version);
-    if (!await applicationIsIdle(paths)) {
-      await saveUpdateState(paths, { phase: "waiting", message: "Waiting for active work to finish." });
-      return false;
-    }
-    return withDirectoryLock(paths.startLock, async () => {
-      await recoverInterruptedUpdate(paths);
-      const selected = await readJsonFile<CurrentVersionRecord>(paths.currentVersion);
-      if (selected && compareVersions(version, selected.version) <= 0) return false;
+    const preferencesAllowUpdate = async () => {
       const latestPreferences = await readPreferences(paths);
-      if ((preferences.stopToken !== latestPreferences.stopToken || (preferences.running && !latestPreferences.running))
-        || (!manual && !latestPreferences.automaticUpdates)) return false;
-      return activateRuntime(paths, directory, version, selected, options);
-    });
+      return preferences.stopToken === latestPreferences.stopToken
+        && (!preferences.running || latestPreferences.running)
+        && (manual || latestPreferences.automaticUpdates);
+    };
+    const maintenance = lifecycleFiles(paths).maintenance;
+    let activity = await getApplicationActivity(paths);
+    try {
+      if (activity.idle !== true) {
+        let message = activity.blocker ?? "Waiting for active work to finish.";
+        await saveUpdateState(paths, { phase: "waiting", message });
+        if (!activity.canDrain || !await preferencesAllowUpdate()) return false;
+        // The match runner has the longest per-attempt deadline (30 minutes).
+        const deadline = Date.now() + 32 * 60_000;
+        await writeJsonFileAtomic(maintenance, { phase: "draining", pid: process.pid, expiresAt: deadline });
+        while (true) {
+          activity = await getApplicationActivity(paths);
+          if (!await preferencesAllowUpdate()) return false;
+          if (activity.idle === true) break;
+          if (!activity.draining || Date.now() >= deadline) return false;
+          if (activity.blocker && activity.blocker !== message) {
+            message = activity.blocker;
+            await saveUpdateState(paths, { phase: "waiting", message });
+          }
+          await delay(2_000);
+        }
+      }
+      return await withDirectoryLock(paths.startLock, async () => {
+        await recoverInterruptedUpdate(paths);
+        const selected = await readJsonFile<CurrentVersionRecord>(paths.currentVersion);
+        if (selected && compareVersions(version, selected.version) <= 0) return false;
+        if (!await preferencesAllowUpdate()) return false;
+        return activateRuntime(paths, directory, version, selected, options);
+      });
+    } finally {
+      if ((await readJsonFile<{ phase?: string }>(maintenance))?.phase === "draining") {
+        await removeFile(maintenance);
+      }
+    }
   });
 }
 
@@ -195,8 +229,9 @@ async function activateRuntime(paths: SwitchyPaths, directory: string, version: 
   const report = updateProgressReporter(paths);
   await writeJsonFileAtomic(files.maintenance, { startedAt: new Date().toISOString() });
   try {
-    if (!await applicationIsIdle(paths)) {
-      await saveUpdateState(paths, { phase: "waiting", message: "Waiting for active work to finish." });
+    const activity = await getApplicationActivity(paths);
+    if (activity.idle !== true) {
+      await saveUpdateState(paths, { phase: "waiting", message: activity.blocker ?? "Waiting for active work to finish." });
       return false;
     }
     const running = await getRunningProcess(paths);

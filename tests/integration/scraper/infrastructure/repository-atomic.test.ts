@@ -225,7 +225,6 @@ describe("DrizzleScraperRepository atomic persistence", () => {
       triggerSource: "auto_match",
       companyId: company.id,
       scrapingLogId: storedLog.id,
-      legacyOutboxId: null,
     });
     expect(storedMatchSession).toMatchObject({
       id: storedOutbox.id,

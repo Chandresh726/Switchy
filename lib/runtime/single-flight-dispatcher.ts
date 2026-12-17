@@ -1,6 +1,7 @@
 export interface ScheduledSingleFlightDispatcherOptions<TResult> {
   run: () => Promise<TResult>;
   getNextRunAt?: (result: TResult) => Date | null;
+  reconcileIntervalMs?: number;
   failureRetryMs: number;
   onError: (error: unknown) => void;
 }
@@ -29,6 +30,10 @@ export class ScheduledSingleFlightDispatcher<TResult> {
     void run
       .then((result) => {
         nextRunAt = this.options.getNextRunAt?.(result) ?? null;
+        if (this.options.reconcileIntervalMs !== undefined) {
+          const reconcileAt = Date.now() + this.options.reconcileIntervalMs;
+          if (!nextRunAt || nextRunAt.getTime() > reconcileAt) nextRunAt = new Date(reconcileAt);
+        }
       })
       .catch((error) => {
         failed = true;

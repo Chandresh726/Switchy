@@ -53,7 +53,6 @@ export function importLegacyMatchWork(database: typeof db = db): number {
             triggerSource: "auto_match",
             companyId: item.companyId,
             scrapingLogId: item.scrapingLogId,
-            legacyOutboxId: item.id,
           })),
           status: "queued",
           attemptCount: item.attemptCount,

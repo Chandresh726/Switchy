@@ -187,6 +187,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
       }, config.matchFallback),
     ]);
   } catch (error) {
+    throwIfAborted(signal);
     if (isRateLimitError(error)) throw error;
     const normalized = error instanceof Error ? error : new Error(String(error));
     const execution = getAIExecutionErrorContext(normalized);
@@ -195,6 +196,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
       ?? "unresolved";
     let completed = 0;
     for (const job of availableJobs) {
+      throwIfAborted(signal);
       results.set(job.id, normalized);
       await persistFailure({
         jobId: job.id,
@@ -234,7 +236,6 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
   let sessionAbortError: unknown;
   const abortSession = (error: unknown) => {
     if (sessionAbortError === undefined) sessionAbortError = error;
-    matchQueue.clear();
     if (!sessionController.signal.aborted) {
       sessionController.abort(error);
     }
@@ -250,6 +251,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
   };
 
   const failAnalysis = async (jobId: number, cause?: unknown) => {
+    throwIfAborted(effectiveSignal);
     if (terminalJobIds.has(jobId) || scheduledJobIds.has(jobId)) return;
     const error = cause instanceof Error
       ? cause
@@ -275,6 +277,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
     const jobId = analyzed.job.id;
     throwIfAborted(effectiveSignal);
     if (shouldStop && await shouldStop()) return;
+    throwIfAborted(effectiveSignal);
     const startedAt = performance.now();
     if (sessionId) await markJobMatchStarted(sessionId, jobId);
 
@@ -295,6 +298,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
         });
       }
       if (cached) {
+        throwIfAborted(effectiveSignal);
         const publicResult = toPublicMatchResult(cached.score, cached.evidence);
         if (!sessionId) {
           await recordAICacheHit({
@@ -348,6 +352,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
         signal: effectiveSignal,
       });
       const publicResult = toPublicMatchResult(persisted.score, persisted.evidence);
+      throwIfAborted(effectiveSignal);
       await persistPublicResult({
         jobId,
         matchResultId: persisted.id,
@@ -391,6 +396,7 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
       return;
     }
     scheduledJobIds.add(jobId);
+    // Let queued callbacks observe the abort so their promises all settle.
     const task = matchQueue.add(() => matchAnalyzedJob(analyzed));
     void task.catch(() => undefined);
     matchTasks.push(task);
@@ -413,9 +419,11 @@ export async function executeMatch(options: ExecuteMatchOptions): Promise<MatchR
       {
         concurrencyLimit: analysisConcurrency,
         onStarted: async (startedJobIds) => {
+          throwIfAborted(effectiveSignal);
           if (sessionId) await markJobAnalysisStarted(sessionId, startedJobIds);
         },
         onReady: async (analyzed, source) => {
+          throwIfAborted(effectiveSignal);
           if (sessionId) {
             await markJobAnalysisReady(sessionId, {
               jobId: analyzed.job.id,

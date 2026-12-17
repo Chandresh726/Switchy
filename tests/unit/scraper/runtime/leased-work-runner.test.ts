@@ -30,6 +30,19 @@ function createRepository(
 }
 
 describe("LocalLeasedWorkRunner", () => {
+  it("settles a timed-out handler even when it ignores cancellation", async () => {
+    const repository = createRepository([createScrapeQueueItem({ attemptCount: 1, maxAttempts: 1 })]);
+    let finish!: () => void;
+    const runner = new LocalLeasedWorkRunner(repository,
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+      { concurrency: 1, attemptTimeoutMs: 10 });
+    expect(await runner.runAvailable()).toMatchObject({ failed: 1, completed: 0 });
+    finish();
+    await Promise.resolve();
+    expect(repository.fail).toHaveBeenCalledWith("item-1", expect.any(String), "Queue work attempt timed out.", expect.any(Date));
+    expect(repository.complete).not.toHaveBeenCalled();
+  });
+
   it("starts the rate-limit deadline when work begins rather than while it is waiting in the queue", async () => {
     const repository = createRepository([createScrapeQueueItem({
       createdAt: new Date(Date.now() - 60 * 60_000), startedAt: new Date(), attemptCount: 1,
