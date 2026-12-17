@@ -33,7 +33,8 @@ import {
 import { isReasoningEffort } from "@/lib/ai/providers/types";
 import { AIError, AIRateLimitError, parseRetryAfterHeaders } from "@/lib/ai/shared/errors";
 
-import { spawnLocalCLI } from "./spawn";
+import { localCLIAuthError, localCLIIncompatibleError } from "./errors";
+import { spawnLocalCLI, terminateLocalCLI } from "./spawn";
 
 const DENY_ALL_PERMISSIONS = [
   { action: "*", resource: "*", effect: "deny" as const },
@@ -93,6 +94,29 @@ function getOpenCodeClientErrorReason(error: unknown): string | undefined {
   return typeof reason === "string" ? reason : undefined;
 }
 
+const TRANSIENT_OPENCODE_BOOT_STATUSES = new Set([502, 503, 504]);
+
+function getOpenCodeUnexpectedStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const cause = "cause" in error ? (error as { cause?: unknown }).cause : undefined;
+  if (cause && typeof cause === "object" && "status" in cause) {
+    const status = (cause as { status?: unknown }).status;
+    if (typeof status === "number" && Number.isFinite(status)) return status;
+  }
+  const detail = "detail" in error ? (error as { detail?: unknown }).detail : undefined;
+  if (typeof detail === "number" && Number.isFinite(detail)) return detail;
+  if (typeof detail === "string" && /^\d{3}$/.test(detail.trim())) {
+    return Number(detail.trim());
+  }
+  const message = error instanceof Error ? error.message : "";
+  const match = message.match(/\b(\d{3})\b/);
+  return match ? Number(match[1]) : undefined;
+}
+
+function isTransientOpenCodeBootStatus(status: number | undefined): boolean {
+  return status !== undefined && TRANSIENT_OPENCODE_BOOT_STATUSES.has(status);
+}
+
 function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error
     ? signal.reason
@@ -128,10 +152,8 @@ function mapOpenCodeError(error: unknown): AIError {
     });
   }
   if (hasOpenCodeErrorTag(error, "UnauthorizedError")) {
-    return new AIError({
-      type: "missing_api_key",
-      message: "OpenCode authentication is unavailable",
-      retryable: false,
+    return localCLIAuthError("OpenCode authentication is unavailable", {
+      cause: error instanceof Error ? error : undefined,
     });
   }
   if (hasOpenCodeErrorTag(error, "ProviderNotFoundError")) {
@@ -166,10 +188,8 @@ function mapOpenCodeError(error: unknown): AIError {
     : typeof data.statusCode === "number" ? data.statusCode : undefined;
 
   if (/auth|credential|unauthorized/i.test(name) || statusCode === 401 || statusCode === 403) {
-    return new AIError({
-      type: "missing_api_key",
-      message: "OpenCode authentication is unavailable for the configured model",
-      retryable: false,
+    return localCLIAuthError("OpenCode authentication is unavailable for the configured model", {
+      cause: error instanceof Error ? error : undefined,
     });
   }
   if (statusCode === 429 || /rate.?limit/i.test(name)) {
@@ -263,7 +283,8 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
   constructor(
     private readonly executable: string,
     private readonly loadClient: OpenCodeClientLoader = loadOpenCodeClient,
-    private readonly idleShutdownMs = CLI_IDLE_SHUTDOWN_MS
+    private readonly idleShutdownMs = CLI_IDLE_SHUTDOWN_MS,
+    private readonly startupTimeoutMs = 10_000
   ) {}
 
   retire(): void {
@@ -683,7 +704,7 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
     let stderr = "";
     let deltaDelivery = Promise.resolve();
     const lines = createInterface({ input: child.stdout });
-    const onAbort = () => child.kill("SIGTERM");
+    const onAbort = () => terminateLocalCLI(child);
     input.signal.addEventListener("abort", onAbort, { once: true });
 
     try {
@@ -737,9 +758,9 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
       lines.close();
       if (child.exitCode === null && child.signalCode === null) {
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => child.kill("SIGKILL"), 2_000);
+          const timer = setTimeout(() => terminateLocalCLI(child, "SIGKILL"), 2_000);
           child.once("close", () => { clearTimeout(timer); resolve(); });
-          child.kill("SIGTERM");
+          terminateLocalCLI(child);
         });
       }
       if (sessionID) await this.removeOfficialCLISession(sessionID);
@@ -752,7 +773,7 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
       const child = spawnLocalCLI(this.executable, ["api", "delete", `/api/session/${sessionID}`], {
         stdio: "ignore",
       });
-      const timer = setTimeout(() => child.kill("SIGTERM"), 2_000);
+      const timer = setTimeout(() => terminateLocalCLI(child), 2_000);
       timer.unref?.();
       child.once("error", () => {
         clearTimeout(timer);
@@ -844,7 +865,7 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
         headers: { Authorization: authorization },
       });
 
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + this.startupTimeoutMs;
       while (Date.now() < deadline) {
         if (processError || child.exitCode !== null) break;
         try {
@@ -859,33 +880,37 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
           }
         } catch (error) {
           if (hasOpenCodeErrorTag(error, "UnauthorizedError")) {
-            throw new AIError({
-              type: "validation",
-              message: "OpenCode CLI protocol authentication is incompatible",
-              retryable: false,
+            throw localCLIAuthError("OpenCode CLI authentication is unavailable", {
+              cause: error instanceof Error ? error : undefined,
             });
           }
           const clientErrorReason = getOpenCodeClientErrorReason(error);
-          if (clientErrorReason === "UnexpectedStatus"
-              || clientErrorReason === "UnsupportedContentType") {
-            throw new AIError({
-              type: "validation",
-              message: "OpenCode CLI protocol is incompatible",
-              retryable: false,
+          if (clientErrorReason === "UnexpectedStatus") {
+            const status = getOpenCodeUnexpectedStatus(error);
+            if (!isTransientOpenCodeBootStatus(status)) {
+              throw localCLIIncompatibleError("OpenCode CLI protocol is incompatible", {
+                cause: error instanceof Error ? error : undefined,
+                context: status === undefined ? undefined : { httpStatus: status },
+              });
+            }
+          } else if (
+            clientErrorReason === "UnsupportedContentType" ||
+            clientErrorReason === "MalformedResponse"
+          ) {
+            throw localCLIIncompatibleError("OpenCode CLI protocol is incompatible", {
+              cause: error instanceof Error ? error : undefined,
             });
+          } else if (error instanceof AIError) {
+            throw error;
           }
-          if (error instanceof AIError) throw error;
-          // The process may still be starting.
+          // Transport failures and transient 5xx responses mean the process may
+          // still be starting; keep polling until the startup deadline.
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
 
       if (!processError && child.exitCode !== null && unsupportedStartupOptions) {
-        throw new AIError({
-          type: "validation",
-          message: "OpenCode CLI protocol is incompatible",
-          retryable: false,
-        });
+        throw localCLIIncompatibleError("OpenCode CLI protocol is incompatible");
       }
       throw new AIError({
         type: "network",
@@ -893,7 +918,7 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
         cause: processError,
       });
     } catch (error) {
-      child.kill("SIGTERM");
+      terminateLocalCLI(child);
       if (this.process === child) this.process = null;
       this.client = null;
       throw error;
@@ -926,7 +951,7 @@ export class OpenCodeCLIBackend implements AIGenerationBackend {
   private stopProcess(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
-    this.process?.kill("SIGTERM");
+    terminateLocalCLI(this.process);
     this.process = null;
     this.client = null;
     this.retireWhenIdle = false;

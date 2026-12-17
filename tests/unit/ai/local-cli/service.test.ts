@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   executable: "/fake/codex",
@@ -56,6 +56,7 @@ vi.mock("@/lib/ai/local-cli/opencode-backend", () => ({
   },
 }));
 
+import { localCLIAuthError, localCLIIncompatibleError } from "@/lib/ai/local-cli/errors";
 import {
   clearLocalCLICaches,
   getCachedLocalCLIStatus,
@@ -73,6 +74,7 @@ describe("local CLI connection status", () => {
   beforeEach(() => {
     clearLocalCLICaches();
     vi.clearAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     mocks.loadStatus.mockResolvedValue(undefined);
     mocks.saveStatus.mockResolvedValue(undefined);
     mocks.deleteStatus.mockResolvedValue(undefined);
@@ -87,6 +89,10 @@ describe("local CLI connection status", () => {
     mocks.validateStoredCatalog.mockImplementation((models) => models);
     mocks.deleteStoredCatalog.mockResolvedValue(undefined);
     mocks.hasAuthenticatedOpenCodeProviders.mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("reports installation, authentication, and model availability without generation", async () => {
@@ -181,6 +187,50 @@ describe("local CLI connection status", () => {
       status: "incompatible",
       selectable: false,
     });
+  });
+
+  it("classifies structured protocol failures as incompatible and logs the cause", async () => {
+    const error = localCLIIncompatibleError("OpenCode CLI protocol is incompatible");
+    mocks.readAccount.mockRejectedValueOnce(error);
+
+    await expect(getLocalCLIStatus("codex_cli", { forceRefresh: true })).resolves.toMatchObject({
+      status: "incompatible",
+      selectable: false,
+    });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("codex_cli"),
+      error
+    );
+  });
+
+  it("classifies structured authentication failures as not authenticated", async () => {
+    mocks.readAccount.mockRejectedValueOnce(
+      localCLIAuthError("OpenCode CLI authentication is unavailable")
+    );
+
+    await expect(getLocalCLIStatus("codex_cli", { forceRefresh: true })).resolves.toMatchObject({
+      status: "not_authenticated",
+      selectable: false,
+    });
+  });
+
+  it("does not classify transient protocol request failures as incompatible", async () => {
+    mocks.readAccount.mockRejectedValueOnce(new Error("OpenCode CLI protocol request failed"));
+    await expect(getLocalCLIStatus("codex_cli", { forceRefresh: true })).resolves.toMatchObject({
+      status: "error",
+      selectable: false,
+    });
+
+    const structured = new Error("Codex CLI protocol request timed out");
+    mocks.readAccount.mockRejectedValueOnce(structured);
+    await expect(getLocalCLIStatus("codex_cli", { forceRefresh: true })).resolves.toMatchObject({
+      status: "error",
+      selectable: false,
+    });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("codex_cli"),
+      structured
+    );
   });
 
   it("reports OpenCode with no authenticated provider as not authenticated", async () => {

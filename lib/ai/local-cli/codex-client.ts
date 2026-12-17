@@ -3,7 +3,8 @@ import { createInterface } from "node:readline";
 
 import { AIError } from "@/lib/ai/shared/errors";
 
-import { spawnLocalCLI } from "./spawn";
+import { localCLIAuthError, localCLIIncompatibleError } from "./errors";
+import { spawnLocalCLI, terminateLocalCLI } from "./spawn";
 
 type NotificationListener = (params: Record<string, unknown>) => void;
 
@@ -32,18 +33,10 @@ function classifyRPCError(rpcError: Record<string, unknown>): AIError {
     : "";
 
   if (code === -32601 || message.includes("method not found")) {
-    return new AIError({
-      type: "validation",
-      message: "Codex CLI protocol is incompatible",
-      retryable: false,
-    });
+    return localCLIIncompatibleError("Codex CLI protocol is incompatible");
   }
   if (code === -32602 || message.includes("invalid params")) {
-    return new AIError({
-      type: "validation",
-      message: "Codex CLI request parameters are incompatible",
-      retryable: false,
-    });
+    return localCLIIncompatibleError("Codex CLI request parameters are incompatible");
   }
   if (code === -32001 || message.includes("overloaded") || message.includes("rate limit")) {
     return new AIError({
@@ -52,11 +45,7 @@ function classifyRPCError(rpcError: Record<string, unknown>): AIError {
     });
   }
   if (message.includes("unauthorized") || message.includes("authentication")) {
-    return new AIError({
-      type: "missing_api_key",
-      message: "Codex CLI authentication is unavailable",
-      retryable: false,
-    });
+    return localCLIAuthError("Codex CLI authentication is unavailable");
   }
   if (message.includes("model") && (message.includes("invalid") || message.includes("not found"))) {
     return new AIError({
@@ -189,11 +178,7 @@ export class CodexAppServerClient {
     child.once("exit", () => {
       if (this.process === child) {
         this.failAll(unsupportedStartupOptions
-          ? new AIError({
-              type: "validation",
-              message: "Codex CLI protocol is incompatible",
-              retryable: false,
-            })
+          ? localCLIIncompatibleError("Codex CLI protocol is incompatible")
           : new Error("Codex app-server exited"));
       }
     });
@@ -292,7 +277,7 @@ export class CodexAppServerClient {
 
   stop(): void {
     this.ready = false;
-    this.process?.kill("SIGTERM");
+    terminateLocalCLI(this.process);
     this.process = null;
     this.failAll(new Error("Codex app-server stopped"));
   }

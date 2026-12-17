@@ -6,6 +6,7 @@ import {
   CLI_STATUS_CACHE_TTL_MS,
 } from "@/lib/ai/local-cli/constants";
 import { resolveCLIExecutable } from "@/lib/ai/local-cli/executable";
+import { classifyLocalCLIStatusError } from "@/lib/ai/local-cli/errors";
 import type { AIGenerationBackend } from "@/lib/ai/runtime/backend";
 import type { ProviderModelDefinition } from "@/lib/ai/providers/catalog/service";
 import type { LocalCLIProvider } from "@/lib/ai/providers/types";
@@ -154,10 +155,11 @@ async function checkLocalCLIStatus(provider: LocalCLIProvider, refreshModels: bo
         }
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message.toLowerCase() : "";
-      if (message.includes("unauthorized") || message.includes("auth")) {
+      console.error(`Local CLI status check failed for ${provider}:`, error);
+      const failure = classifyLocalCLIStatusError(error);
+      if (failure === "not_authenticated") {
         value = status("not_authenticated", "The CLI is installed but its authentication is unavailable.");
-      } else if (message.includes("method") || message.includes("protocol")) {
+      } else if (failure === "incompatible") {
         value = status("incompatible", "The installed CLI does not support the required integration protocol.");
       } else {
         value = status("error", "Switchy could not connect to the local CLI.");

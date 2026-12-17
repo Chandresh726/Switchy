@@ -7,6 +7,7 @@ import {
   type StdioNull,
   type StdioPipe,
 } from "node:child_process";
+import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 const NODE_SCRIPT_EXTENSION = /\.(?:mjs|cjs|js)$/iu;
@@ -50,4 +51,36 @@ export function spawnLocalCLI(
     ...options,
     shell: false,
   });
+}
+
+/**
+ * Terminates a local CLI process and any descendants it spawned. On Windows,
+ * package-manager shims (such as nvm) start the real CLI as a grandchild, so
+ * killing only the shim would leave the CLI server running in the background.
+ */
+export function terminateLocalCLI(
+  child: ChildProcess | null | undefined,
+  signal: NodeJS.Signals = "SIGTERM"
+): void {
+  if (!child?.pid) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
+
+  if (process.platform === "win32") {
+    const systemRoot = process.env.SystemRoot ?? process.env.windir;
+    const taskkill = systemRoot
+      ? path.join(systemRoot, "System32", "taskkill.exe")
+      : "taskkill";
+    const killer = spawn(
+      taskkill,
+      ["/pid", String(child.pid), "/T", "/F"],
+      { stdio: "ignore", windowsHide: true, shell: false }
+    );
+    killer.once("error", () => {
+      child.kill(signal);
+    });
+    killer.unref();
+    return;
+  }
+
+  child.kill(signal);
 }

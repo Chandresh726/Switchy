@@ -19,7 +19,8 @@ import { isReasoningEffort } from "@/lib/ai/providers/types";
 import { AIError } from "@/lib/ai/shared/errors";
 
 import { CodexAppServerClient } from "./codex-client";
-import { spawnLocalCLI } from "./spawn";
+import { localCLIAuthError } from "./errors";
+import { spawnLocalCLI, terminateLocalCLI } from "./spawn";
 
 interface CodexModel {
   id?: string;
@@ -70,11 +71,7 @@ function codexTurnError(errorInfo: unknown, interrupted: boolean): AIError {
   const key = codexErrorKey(errorInfo);
   const status = codexErrorStatus(errorInfo);
   if (key === "unauthorized" || status === 401 || status === 403) {
-    return new AIError({
-      type: "missing_api_key",
-      message: "Codex CLI authentication is unavailable",
-      retryable: false,
-    });
+    return localCLIAuthError("Codex CLI authentication is unavailable");
   }
   if (key === "usageLimitExceeded" || key === "serverOverloaded" || status === 429) {
     return new AIError({
@@ -243,7 +240,7 @@ export class CodexCLIBackend implements AIGenerationBackend {
         stdio: ["ignore", "pipe", "ignore"],
       });
       let output = "";
-      const timer = setTimeout(() => child.kill("SIGTERM"), 5_000);
+      const timer = setTimeout(() => terminateLocalCLI(child), 5_000);
       child.stdout?.on("data", (chunk: Buffer) => {
         if (output.length < 200) output += chunk.toString("utf8");
       });

@@ -91,6 +91,14 @@ const catalogStartsCold = process.env.SWITCHY_FAKE_OPENCODE_COLD_CATALOG === "1"
   || process.env.SWITCHY_FAKE_OPENCODE_PARTIAL_CATALOG === "1";
 let catalogReady = !catalogStartsCold;
 
+const bootStatus = Number(process.env.SWITCHY_FAKE_OPENCODE_BOOT_STATUS ?? "");
+const bootFailureSetting = process.env.SWITCHY_FAKE_OPENCODE_BOOT_FAILURES;
+let bootFailuresRemaining = Number.isFinite(bootStatus) && bootStatus >= 400
+  ? bootFailureSetting === "always"
+    ? Number.POSITIVE_INFINITY
+    : Number(bootFailureSetting ?? 1)
+  : 0;
+
 function resolveSchema(schema, root) {
   if (!schema?.$ref) return schema ?? {};
   const segments = schema.$ref.replace(/^#\//, "").split("/");
@@ -210,6 +218,15 @@ const server = http.createServer((request, response) => {
 
   const url = new URL(request.url, `http://127.0.0.1:${port}`);
   if (request.method === "GET" && url.pathname === "/api/info") {
+    if (process.env.SWITCHY_FAKE_OPENCODE_AUTH_FAILURE === "1") {
+      json(response, { _tag: "UnauthorizedError", message: "Authentication required" }, 401);
+      return;
+    }
+    if (bootFailuresRemaining > 0) {
+      bootFailuresRemaining -= 1;
+      json(response, { _tag: "ServiceUnavailableError", message: "The OpenCode API is not ready yet" }, bootStatus);
+      return;
+    }
     if (process.env.SWITCHY_FAKE_OPENCODE_MISSING_HEALTH === "1") {
       json(response, { error: "not found" }, 404);
       return;

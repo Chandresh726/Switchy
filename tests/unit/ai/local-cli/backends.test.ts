@@ -342,6 +342,38 @@ describe("OpenCode CLI backend", () => {
     });
   });
 
+  it("keeps polling through OpenCode's startup 503 readiness window", async () => {
+    vi.stubEnv("SWITCHY_FAKE_OPENCODE_BOOT_STATUS", "503");
+    vi.stubEnv("SWITCHY_FAKE_OPENCODE_BOOT_FAILURES", "2");
+    const backend = createOpenCodeBackend(openCodeExecutable, async () => openCodeClient);
+    await expect(backend.getVersion()).resolves.toBe("2.0.7");
+  });
+
+  it("does not mislabel a persistently unavailable OpenCode server as incompatible", async () => {
+    vi.stubEnv("SWITCHY_FAKE_OPENCODE_BOOT_STATUS", "503");
+    vi.stubEnv("SWITCHY_FAKE_OPENCODE_BOOT_FAILURES", "always");
+    const backend = createOpenCodeBackend(
+      openCodeExecutable,
+      async () => openCodeClient,
+      60_000,
+      250
+    );
+    await expect(backend.getVersion()).rejects.toMatchObject({
+      type: "network",
+      message: "OpenCode server did not become ready",
+    });
+  });
+
+  it("reports OpenCode startup authentication rejection separately", async () => {
+    vi.stubEnv("SWITCHY_FAKE_OPENCODE_AUTH_FAILURE", "1");
+    const backend = createOpenCodeBackend(openCodeExecutable, async () => openCodeClient);
+    await expect(backend.getVersion()).rejects.toMatchObject({
+      type: "missing_api_key",
+      message: "OpenCode CLI authentication is unavailable",
+      context: { localCLIErrorKind: "authentication" },
+    });
+  });
+
   it("keeps OpenCode free-tier automation models when owned providers are disconnected", async () => {
     vi.stubEnv("SWITCHY_FAKE_OPENCODE_DISCONNECTED", "1");
     const backend = createOpenCodeBackend(openCodeExecutable, async () => openCodeClient);
