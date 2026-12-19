@@ -40,6 +40,7 @@ import {
   peopleImportSessions,
   personSourceRecords,
 } from "@/lib/db/schema";
+import { loadSqliteParameterChunks } from "@/lib/db/sqlite-utils";
 import { parseCsv } from "@/lib/people/import/parsers/csv-utils";
 import { suggestApolloMapping, type ApolloColumnMapping } from "@/lib/people/import/parsers/apollo";
 import { normalizeCompanyName } from "@/lib/people/normalize";
@@ -184,23 +185,64 @@ export async function listPeopleDuplicates(query: PeopleDuplicatesQuery) {
     ));
   const totalCount = duplicateGroups.length;
   const rows = duplicateGroups.slice(query.offset, query.offset + query.limit);
-  const groups = await Promise.all(rows.map(async (row) => {
-    const identityKind = row.identityKind;
-    const identityColumn = identityKind === "linkedin_url"
-      ? personSourceRecords.profileUrlNormalized
-      : personSourceRecords.emailNormalized;
-    const sourceRows = await db.select({ personId: personSourceRecords.personId })
-      .from(personSourceRecords)
-      .where(eq(identityColumn, row.identityValue));
-    const personIds = [...new Set(sourceRows.map((source) => source.personId))];
-    const duplicatePeople = await db.select().from(people).where(inArray(people.id, personIds));
+  const linkedinValues = rows
+    .filter((row) => row.identityKind === "linkedin_url")
+    .map((row) => row.identityValue);
+  const emailValues = rows
+    .filter((row) => row.identityKind === "email")
+    .map((row) => row.identityValue);
+  const [linkedinSources, emailSources] = await Promise.all([
+    loadSqliteParameterChunks(linkedinValues, (values) =>
+      db.select({
+        identityValue: personSourceRecords.profileUrlNormalized,
+        personId: personSourceRecords.personId,
+      })
+        .from(personSourceRecords)
+        .where(inArray(personSourceRecords.profileUrlNormalized, values))
+    ),
+    loadSqliteParameterChunks(emailValues, (values) =>
+      db.select({
+        identityValue: personSourceRecords.emailNormalized,
+        personId: personSourceRecords.personId,
+      })
+        .from(personSourceRecords)
+        .where(inArray(personSourceRecords.emailNormalized, values))
+    ),
+  ]);
+  const personIdsByKey = new Map<string, Set<number>>();
+  const allPersonIds = new Set<number>();
+  for (const source of linkedinSources) {
+    if (!source.identityValue) continue;
+    const key = `linkedin_url:${source.identityValue}`;
+    const ids = personIdsByKey.get(key) ?? new Set<number>();
+    ids.add(source.personId);
+    personIdsByKey.set(key, ids);
+    allPersonIds.add(source.personId);
+  }
+  for (const source of emailSources) {
+    if (!source.identityValue) continue;
+    const key = `email:${source.identityValue}`;
+    const ids = personIdsByKey.get(key) ?? new Set<number>();
+    ids.add(source.personId);
+    personIdsByKey.set(key, ids);
+    allPersonIds.add(source.personId);
+  }
+  const duplicatePeopleRows = await loadSqliteParameterChunks([...allPersonIds], (ids) =>
+    db.select().from(people).where(inArray(people.id, ids))
+  );
+  const peopleById = new Map(duplicatePeopleRows.map((person) => [person.id, person]));
+  const groups = rows.map((row) => {
+    const personIds = [...(personIdsByKey.get(`${row.identityKind}:${row.identityValue}`) ?? [])];
+    const duplicatePeople = personIds
+      .map((personId) => peopleById.get(personId))
+      .filter((person): person is typeof duplicatePeopleRows[number] => Boolean(person));
     return {
-      identityKind,
+      identityKind: row.identityKind,
       identityValue: row.identityValue,
-      matchReasons: [identityKind === "linkedin_url" ? "exact_linkedin_url" as const : "exact_email" as const],
+      matchReasons: [row.identityKind === "linkedin_url" ? "exact_linkedin_url" as const : "exact_email" as const],
       people: duplicatePeople,
     };
-  }));
+  });
   return {
     groups,
     totalCount,

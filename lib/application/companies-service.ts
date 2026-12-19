@@ -13,7 +13,8 @@ import type {
 import { companyPlatformSchema } from "@/lib/api/contracts/companies";
 import {
   getCurrentMatchContext,
-  getMatchPresentations,
+  MATCH_SUMMARY_SELECTION,
+  presentMatchSummary,
 } from "@/lib/ai/matcher/presentation";
 import { buildPreferredMatchResultId } from "@/lib/ai/matcher/presentation-query";
 import { isCompanyScrapeSupported } from "@/lib/companies/scrape-support";
@@ -290,16 +291,8 @@ export async function getCompanyOverview(id: number, now = new Date(), section: 
   const preferredMatchResults = matchResults;
   const preferredResultJoin = eq(matchResults.id, buildPreferredMatchResultId(currentContext));
   const effectiveScore = preferredMatchResults.score;
-  const promotionCountQuery = db.select({
-    value: sql<number>`coalesce(sum(case when ${effectiveScore} >= 70 then 1 else 0 end), 0)`,
-  }).from(jobs).leftJoin(preferredMatchResults, preferredResultJoin);
-  const promotionCountPromise = promotionCountQuery.where(eq(jobs.companyId, id));
-  const topMatchJobsPromise = db.select(COMPANY_JOB_SELECTION).from(jobs)
-    .leftJoin(preferredMatchResults, preferredResultJoin)
-    .where(and(eq(jobs.companyId, id), gte(effectiveScore, 70)))
-    .orderBy(desc(effectiveScore), desc(jobs.discoveredAt), desc(jobs.id))
-    .limit(3);
-  const [jobStatsRows, peopleStatsRows, companyJobs, companyPeople, scrapeLogs, matchSessionRows, promotionCountRows, topMatchJobs] = await Promise.all([
+  const companyJobWithMatchSelection = { ...COMPANY_JOB_SELECTION, match: MATCH_SUMMARY_SELECTION };
+  const [jobStatsRows, peopleStatsRows, companyJobs, companyPeople, scrapeLogs, matchSessionRows, topMatchJobs] = await Promise.all([
     db.select({
       openJobs: sql<number>`coalesce(sum(case when ${jobs.status} not in ('rejected', 'archived') then 1 else 0 end), 0)`,
       newJobs: sql<number>`coalesce(sum(case when ${jobs.status} = 'new' then 1 else 0 end), 0)`,
@@ -309,7 +302,9 @@ export async function getCompanyOverview(id: number, now = new Date(), section: 
       rejectedJobs: sql<number>`coalesce(sum(case when ${jobs.status} = 'rejected' then 1 else 0 end), 0)`,
       archivedJobs: sql<number>`coalesce(sum(case when ${jobs.status} = 'archived' then 1 else 0 end), 0)`,
       jobsDiscoveredLast7Days: sql<number>`coalesce(sum(case when ${discoveredLast7Days} then 1 else 0 end), 0)`,
-    }).from(jobs).where(eq(jobs.companyId, id)),
+      highMatchJobs: sql<number>`coalesce(sum(case when ${effectiveScore} >= 70 then 1 else 0 end), 0)`,
+      lastJobDiscoveredAt: sql<number | null>`max(${jobs.discoveredAt})`,
+    }).from(jobs).leftJoin(preferredMatchResults, preferredResultJoin).where(eq(jobs.companyId, id)),
     db.select({
       mappedPeople: sql<number>`count(*)`,
       starredPeople: sql<number>`sum(case when ${people.isStarred} = 1 then 1 else 0 end)`,
@@ -318,7 +313,10 @@ export async function getCompanyOverview(id: number, now = new Date(), section: 
       eq(people.isActive, true),
       isNull(people.archivedAt)
     )),
-    includeJobs ? db.select(COMPANY_JOB_SELECTION).from(jobs).where(eq(jobs.companyId, id)).orderBy(desc(jobs.discoveredAt), desc(jobs.id)).limit(50) : Promise.resolve([]),
+    includeJobs ? db.select(companyJobWithMatchSelection).from(jobs)
+      .leftJoin(preferredMatchResults, preferredResultJoin)
+      .where(eq(jobs.companyId, id))
+      .orderBy(desc(jobs.discoveredAt), desc(jobs.id)).limit(50) : Promise.resolve([]),
     includePeople ? db.select({
       id: people.id, fullName: people.fullName, firstName: people.firstName,
       lastName: people.lastName, profileUrl: people.profileUrl, email: people.email,
@@ -343,14 +341,14 @@ export async function getCompanyOverview(id: number, now = new Date(), section: 
       jobsSucceeded: matchSessions.jobsSucceeded, jobsFailed: matchSessions.jobsFailed,
       startedAt: matchSessions.startedAt, completedAt: matchSessions.completedAt,
     }).from(matchSessions).where(eq(matchSessions.companyId, id)).orderBy(desc(matchSessions.startedAt), desc(matchSessions.id)).limit(20) : Promise.resolve([]),
-    promotionCountPromise,
-    includeJobs ? topMatchJobsPromise : Promise.resolve([]),
+    includeJobs ? db.select(companyJobWithMatchSelection).from(jobs)
+      .leftJoin(preferredMatchResults, preferredResultJoin)
+      .where(and(eq(jobs.companyId, id), gte(effectiveScore, 70)))
+      .orderBy(desc(effectiveScore), desc(jobs.discoveredAt), desc(jobs.id))
+      .limit(3) : Promise.resolve([]),
   ]);
-  const presentationJobs = [...new Map([...companyJobs, ...topMatchJobs].map((job) => [job.id, job])).values()];
-  const presentations = await getMatchPresentations(presentationJobs.map((job) => ({ ...job, description: null })), currentContext, { summaryOnly: true });
-  const present = (rows: typeof companyJobs, values: Awaited<ReturnType<typeof getMatchPresentations>>) => rows.map((job) => {
-    const presentation = values.get(job.id);
-    if (!presentation) throw new Error(`Missing match presentation for job ${job.id}`);
+  const present = (rows: typeof companyJobs) => rows.map((job) => {
+    const presentation = presentMatchSummary(job.match, currentContext);
     return {
       id: job.id, title: job.title, url: job.url, status: job.status,
       location: job.location, locationType: job.locationType,
@@ -358,11 +356,12 @@ export async function getCompanyOverview(id: number, now = new Date(), section: 
       matchScore: presentation.matchScore, matchLegacy: presentation.matchLegacy,
     };
   });
+  const maxDiscoveredAt = jobStatsRows[0]?.lastJobDiscoveredAt;
   return {
     company: { ...company, canScrapeJobs: isCompanyScrapeSupported(company.careersUrl, company.platform) },
     stats: {
       openJobs: Number(jobStatsRows[0]?.openJobs ?? 0),
-      highMatchJobs: Number(promotionCountRows[0]?.value ?? 0),
+      highMatchJobs: Number(jobStatsRows[0]?.highMatchJobs ?? 0),
       mappedPeople: peopleStatsRows[0]?.mappedPeople || 0,
       starredPeople: peopleStatsRows[0]?.starredPeople || 0,
       statusCounts: {
@@ -374,12 +373,14 @@ export async function getCompanyOverview(id: number, now = new Date(), section: 
         archived: Number(jobStatsRows[0]?.archivedJobs ?? 0),
       },
       jobsDiscoveredLast7Days: Number(jobStatsRows[0]?.jobsDiscoveredLast7Days ?? 0),
-      lastJobDiscoveredAt: includeJobs ? companyJobs[0]?.discoveredAt ?? null
-        : (await db.select({ discoveredAt: jobs.discoveredAt }).from(jobs)
-          .where(eq(jobs.companyId, id)).orderBy(desc(jobs.discoveredAt), desc(jobs.id)).limit(1))[0]?.discoveredAt ?? null,
+      lastJobDiscoveredAt: includeJobs
+        ? companyJobs[0]?.discoveredAt ?? null
+        : maxDiscoveredAt !== null && maxDiscoveredAt !== undefined
+          ? new Date(Number(maxDiscoveredAt) * 1000)
+          : null,
     },
-    jobs: present(companyJobs, presentations),
-    topMatches: present(topMatchJobs, presentations),
+    jobs: present(companyJobs),
+    topMatches: present(topMatchJobs),
     people: companyPeople.map((person) => ({
       ...person,
       isRecruiter: isRecruiterPosition(person.position),

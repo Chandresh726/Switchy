@@ -141,68 +141,58 @@ function buildUnmatchedConditions(options: {
   return conditions;
 }
 
-async function getIgnoredCompanyCount(): Promise<number> {
-  const ignoredCompanies = await getIgnoredUnmatchedCompanies();
-  if (ignoredCompanies.size === 0) {
-    return 0;
-  }
-
-  const [result] = await db
-    .select({
-      value: sql<number>`count(distinct ${people.companyNormalized})`,
-    })
-    .from(people)
-    .where(
-      and(
-        eq(people.isActive, true),
-        isNull(people.archivedAt),
-        sql`${people.mappedCompanyId} IS NULL`,
-        sql`${people.companyNormalized} IS NOT NULL`,
-        sql`${people.companyNormalized} <> ''`,
-        inArray(people.companyNormalized, Array.from(ignoredCompanies))
-      )
-    );
-
-  return Number(result?.value ?? 0);
-}
-
 export async function getUnmatchedCompaniesSummary(options: {
   includeIgnored?: boolean;
   search?: string;
+  ignoredCompanies?: Set<string>;
 } = {}): Promise<UnmatchedCompaniesSummary> {
   const includeIgnored = options.includeIgnored ?? false;
-  const ignoredCompanies = await getIgnoredUnmatchedCompanies();
-  const conditions = buildUnmatchedConditions({
-    mode: includeIgnored ? "all" : "unmatched",
-    ignoredCompanies,
-    search: options.search,
-  });
-  const whereClause = and(...conditions);
+  const ignoredCompanies = options.ignoredCompanies ?? await getIgnoredUnmatchedCompanies();
+  const ignoredList = Array.from(ignoredCompanies);
+  const baseWhere = and(
+    eq(people.isActive, true),
+    isNull(people.archivedAt),
+    sql`${people.mappedCompanyId} IS NULL`,
+    sql`${people.companyNormalized} IS NOT NULL`,
+    sql`${people.companyNormalized} <> ''`
+  );
+  const summaryFilters = [];
+  if (options.search && options.search.trim()) {
+    const pattern = `%${options.search.trim()}%`;
+    summaryFilters.push(
+      sql`(
+        ${people.companyRaw} LIKE ${pattern}
+        OR ${people.companyNormalized} LIKE ${pattern}
+      )`
+    );
+  }
+  if (!includeIgnored && ignoredList.length > 0) {
+    summaryFilters.push(notInArray(people.companyNormalized, ignoredList));
+  }
+  const summaryCondition = summaryFilters.length > 0 ? and(...summaryFilters) : undefined;
+  const ignoredCondition = ignoredList.length > 0
+    ? inArray(people.companyNormalized, ignoredList)
+    : undefined;
 
-  const groupedQuery = db
+  const [counts] = await db
     .select({
-      companyNormalized: people.companyNormalized,
+      unmatchedCompanyCount: summaryCondition
+        ? sql<number>`count(distinct case when ${summaryCondition} then ${people.companyNormalized} end)`
+        : sql<number>`count(distinct ${people.companyNormalized})`,
+      unmatchedPeopleCount: summaryCondition
+        ? sql<number>`coalesce(sum(case when ${summaryCondition} then 1 else 0 end), 0)`
+        : sql<number>`count(*)`,
+      ignoredCompanyCount: ignoredCondition
+        ? sql<number>`count(distinct case when ${ignoredCondition} then ${people.companyNormalized} end)`
+        : sql<number>`0`,
     })
     .from(people)
-    .where(whereClause)
-    .groupBy(people.companyNormalized)
-    .as("unmatched_company_groups_summary");
-
-  const [{ value: unmatchedCompanyCount }] = await db
-    .select({ value: sql<number>`count(*)` })
-    .from(groupedQuery);
-
-  const [{ value: unmatchedPeopleCount }] = await db
-    .select({ value: sql<number>`count(*)` })
-    .from(people)
-    .where(whereClause);
-
-  const ignoredCompanyCount = await getIgnoredCompanyCount();
+    .where(baseWhere);
 
   return {
-    unmatchedCompanyCount: Number(unmatchedCompanyCount ?? 0),
-    unmatchedPeopleCount: Number(unmatchedPeopleCount ?? 0),
-    ignoredCompanyCount,
+    unmatchedCompanyCount: Number(counts?.unmatchedCompanyCount ?? 0),
+    unmatchedPeopleCount: Number(counts?.unmatchedPeopleCount ?? 0),
+    ignoredCompanyCount: Number(counts?.ignoredCompanyCount ?? 0),
   };
 }
 
@@ -250,6 +240,7 @@ export async function getUnmatchedCompaniesList(
 
   const summary = await getUnmatchedCompaniesSummary({
     search,
+    ignoredCompanies,
   });
 
   const groups = groupedRows.map((row) => ({
@@ -311,6 +302,7 @@ export async function getIgnoredUnmatchedCompaniesList(
 
   const summary = await getUnmatchedCompaniesSummary({
     search,
+    ignoredCompanies,
   });
 
   const groups = groupedRows.map((row) => ({

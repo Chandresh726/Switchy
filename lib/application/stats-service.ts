@@ -61,21 +61,19 @@ export async function getDashboardStats(
   const jobStats = jobStatsResult[0];
   const companyStats = companyStatsResult[0];
   const peopleStats = peopleStatsResult[0];
-  const scoreStats = jobStats;
-  const recentJobs = jobStats;
-  const unmatchedSummary = (peopleStats?.totalPeople ?? 0) > 0
+  const unmatchedSummary = Number(peopleStats?.totalPeople ?? 0) > Number(peopleStats?.mappedPeople ?? 0)
     ? await getUnmatchedCompaniesSummary()
     : { unmatchedCompanyCount: 0, unmatchedPeopleCount: 0 };
 
   return {
     totalJobs: jobStats?.totalJobs ?? 0,
     totalCompanies: companyStats?.totalCompanies ?? 0,
-    highMatchJobs: Number(scoreStats?.highMatchJobs ?? 0),
+    highMatchJobs: Number(jobStats?.highMatchJobs ?? 0),
     appliedJobs: Number(jobStats?.appliedJobs ?? 0),
     newJobs: Number(jobStats?.newJobs ?? 0),
     viewedJobs: Number(jobStats?.viewedJobs ?? 0),
     savedJobs: Number(jobStats?.savedJobs ?? 0),
-    jobsWithScore: Number(scoreStats?.jobsWithScore ?? 0),
+    jobsWithScore: Number(jobStats?.jobsWithScore ?? 0),
     lastScan: lastSessionResult[0] ?? null,
     totalPeople: Number(peopleStats?.totalPeople ?? 0),
     starredPeople: Number(peopleStats?.starredPeople ?? 0),
@@ -88,7 +86,7 @@ export async function getDashboardStats(
       end: now.toISOString(),
     },
     activeJobs: Number(jobStats?.activeJobs ?? 0),
-    activeHighMatchJobs: Number(scoreStats?.activeHighMatchJobs ?? 0),
+    activeHighMatchJobs: Number(jobStats?.activeHighMatchJobs ?? 0),
     statusCounts: {
       new: Number(jobStats?.newJobs ?? 0),
       viewed: Number(jobStats?.viewedJobs ?? 0),
@@ -98,9 +96,9 @@ export async function getDashboardStats(
       archived: Number(jobStats?.archivedJobs ?? 0),
     },
     recentActivity: {
-      discovered: Number(recentJobs?.discovered ?? 0),
-      viewed: Number(recentJobs?.viewed ?? 0),
-      applied: Number(recentJobs?.applied ?? 0),
+      discovered: Number(jobStats?.discovered ?? 0),
+      viewed: Number(jobStats?.viewed ?? 0),
+      applied: Number(jobStats?.applied ?? 0),
     },
   };
 }

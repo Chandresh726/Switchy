@@ -45,12 +45,13 @@ export async function listMatchHistory(limit: number, offset: number) {
     .orderBy(desc(matchSessions.startedAt), desc(matchSessions.id))
     .limit(limit)
     .offset(offset);
-  const [{ value: total }] = await db.select({ value: count() }).from(matchSessions);
   const [stats] = await db.select({
+    total: count(),
     totalJobsMatched: sql<number>`coalesce(sum(${matchSessions.jobsSucceeded}), 0)`,
     totalJobsAttempted: sql<number>`coalesce(sum(${matchSessions.jobsTotal}), 0)`,
     avgDuration: sql<number>`coalesce(avg(case when ${matchSessions.status} = 'completed' and ${matchSessions.startedAt} is not null and ${matchSessions.completedAt} is not null then (${matchSessions.completedAt} - ${matchSessions.startedAt}) * 1000 end), 0)`,
   }).from(matchSessions);
+  const total = Number(stats?.total ?? 0);
   const totalJobsMatched = Number(stats?.totalJobsMatched ?? 0);
   const totalJobsAttempted = Number(stats?.totalJobsAttempted ?? 0);
   return {
@@ -175,20 +176,11 @@ export async function getMatchHistoryDetail(
     return [result?.matchRunId ?? workItem?.matchRunId, result?.adjudicationRunId, analysisRunId]
       .filter((id): id is string => Boolean(id));
   }));
-  const currentJobs = await loadSqliteParameterChunks(jobIds, (ids) =>
-    db.select({
-      id: jobs.id,
-      title: jobs.title,
-      description: jobs.description,
-      location: jobs.location,
-      locationType: jobs.locationType,
-      seniorityLevel: jobs.seniorityLevel,
-      department: jobs.department,
-      employmentType: jobs.employmentType,
-      salary: jobs.salary,
-    }).from(jobs).where(inArray(jobs.id, ids))
+  const currentPresentations = await getMatchPresentations(
+    jobIds.map((id) => ({ id })),
+    undefined,
+    { includeStale: false, summaryOnly: true }
   );
-  const currentPresentations = await getMatchPresentations(currentJobs, undefined, { includeStale: false });
   const presentedLogs = logs.map((log) => {
     const result = log.status === "success" && log.matchResultId
       ? resultsById.get(log.matchResultId)
