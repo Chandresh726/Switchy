@@ -747,4 +747,69 @@ describe("scheduler recovery", () => {
     expect(status.pendingMissedCount).toBe(0);
     expect(status.backendOwned).toBe(true);
   });
+
+  it("keeps getSchedulerStatus read-only without starting or stopping cron tasks", async () => {
+    const cron = await import("node-cron");
+    const scheduler = await import("@/lib/jobs/scheduler");
+
+    const beforeStart = await scheduler.getSchedulerStatus();
+    expect(beforeStart.isEnabled).toBe(true);
+    expect(beforeStart.isActive).toBe(false);
+    expect(beforeStart.watchdogActive).toBe(false);
+    expect(cron.default.schedule).not.toHaveBeenCalled();
+
+    await scheduler.startScheduler();
+    const registeredTask = store.task;
+    store.settings.set("scheduler_enabled", {
+      key: "scheduler_enabled",
+      value: "false",
+    });
+
+    const whileDisabled = await scheduler.getSchedulerStatus();
+    expect(whileDisabled.isEnabled).toBe(false);
+    expect(whileDisabled.isActive).toBe(false);
+    expect(registeredTask?.stop).not.toHaveBeenCalled();
+  });
+
+  it("retries migration and scheduler start safely on watchdog tick after an initial boot failure", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const cron = await import("node-cron");
+    const scheduler = await import("@/lib/jobs/scheduler");
+
+    // Simulate initial migration failure followed by recovery on a later watchdog tick.
+    store.failSettingKey = "scheduler.recovery.v1";
+    await scheduler.runSchedulerWatchdogTick();
+    expect(cron.default.schedule).not.toHaveBeenCalled();
+
+    store.failSettingKey = null;
+    await scheduler.runSchedulerWatchdogTick();
+
+    expect(cron.default.schedule).toHaveBeenCalledTimes(1);
+    const status = await scheduler.getSchedulerStatus();
+    expect(status.isActive).toBe(true);
+    expect(status.pendingMissedCount).toBe(0);
+  });
+
+  it("reconciles offline missed runs on watchdog recovery when initial boot failed before boot recovery", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const scheduler = await import("@/lib/jobs/scheduler");
+
+    store.settings.set("scheduler.lastRun", {
+      key: "scheduler.lastRun",
+      value: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
+    });
+    store.failSettingKey = "scheduler.recovery.v1";
+    await scheduler.runSchedulerWatchdogTick();
+    expect(store.scrapeAllCompanies).not.toHaveBeenCalled();
+
+    store.failSettingKey = null;
+    await scheduler.runSchedulerWatchdogTick();
+
+    expect(store.scrapeAllCompanies).toHaveBeenCalledTimes(1);
+    expect(store.scrapeAllCompanies).toHaveBeenCalledWith("scheduler_recovery");
+    const status = await scheduler.getSchedulerStatus();
+    expect(status.isActive).toBe(true);
+    expect(status.pendingMissedCount).toBe(0);
+  });
 });

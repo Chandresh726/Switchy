@@ -9,12 +9,46 @@ import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { settings } from "@/lib/db/schema";
+import { readPreferences } from "@/lib/runtime/lifecycle-state";
 import { getSwitchyRootDirectory } from "@/lib/state/layout";
 
 export const SCHEDULER_SERVER_AGENT_LABEL = "com.switchy.app";
 export const SCHEDULER_TICK_AGENT_LABEL = "com.switchy.scheduler-tick";
 export const SCHEDULER_TICK_INTERVAL_SECONDS = 300;
-export const SCHEDULER_SERVER_PORT = 6767;
+const SCHEDULER_SERVER_PORT = 6767;
+
+function parseValidPort(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 1 && value <= 65_535 ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d+$/u.test(trimmed)) return null;
+    const parsed = Number.parseInt(trimmed, 10);
+    return parsed >= 1 && parsed <= 65_535 ? parsed : null;
+  }
+  return null;
+}
+
+export async function resolveSchedulerServerPort(): Promise<number> {
+  const envPort = parseValidPort(process.env.PORT);
+  if (envPort !== null) return envPort;
+
+  try {
+    const root = getSwitchyRootDirectory();
+    const preferences = await readPreferences({
+      root,
+      runtime: path.join(root, "runtime"),
+      app: path.join(root, "app"),
+    });
+    const preferencePort = parseValidPort(preferences.port);
+    if (preferencePort !== null) return preferencePort;
+  } catch {
+    // Fall back to default port when lifecycle preferences are unavailable or invalid.
+  }
+
+  return SCHEDULER_SERVER_PORT;
+}
 
 export type SchedulerHostSyncResult = "installed" | "removed" | "skipped" | "failed";
 
@@ -64,7 +98,7 @@ function isPackagedRuntime(appDirectory: string): boolean {
   return existsSync(path.join(appDirectory, "switchy-runtime.json"));
 }
 
-function serverAgentPlist(appDirectory: string): string {
+function serverAgentPlist(appDirectory: string, port: number): string {
   const logs = logDirectory();
   const command = `cd ${shellSingleQuote(appDirectory)} && exec pnpm start`;
   const searchPath = process.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -86,6 +120,8 @@ function serverAgentPlist(appDirectory: string): string {
   <dict>
     <key>PATH</key>
     <string>${xmlEscape(searchPath)}</string>
+    <key>PORT</key>
+    <string>${port}</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -268,10 +304,20 @@ export async function getSchedulerHostStatus(
 
 export async function installSchedulerHost(
   appDirectory = process.cwd(),
-  port = SCHEDULER_SERVER_PORT
+  port?: number
 ): Promise<void> {
   if (process.platform !== "darwin") {
     throw new Error("Scheduler host agents are only supported on macOS");
+  }
+  let resolvedPort: number;
+  if (port !== undefined) {
+    const validated = parseValidPort(port);
+    if (validated === null) {
+      throw new Error(`Invalid scheduler server port: ${String(port)}`);
+    }
+    resolvedPort = validated;
+  } else {
+    resolvedPort = await resolveSchedulerServerPort();
   }
   mkdirSync(logDirectory(), { recursive: true, mode: 0o700 });
   await mkdir(launchAgentsDirectory(), { recursive: true, mode: 0o700 });
@@ -279,11 +325,11 @@ export async function installSchedulerHost(
   if (isPackagedRuntime(appDirectory)) {
     await removeAgent(SCHEDULER_SERVER_AGENT_LABEL);
   } else if (
-    !await ensureAgent(SCHEDULER_SERVER_AGENT_LABEL, serverAgentPlist(appDirectory))
+    !await ensureAgent(SCHEDULER_SERVER_AGENT_LABEL, serverAgentPlist(appDirectory, resolvedPort))
   ) {
     failed.push(SCHEDULER_SERVER_AGENT_LABEL);
   }
-  if (!await ensureAgent(SCHEDULER_TICK_AGENT_LABEL, tickAgentPlist(port))) {
+  if (!await ensureAgent(SCHEDULER_TICK_AGENT_LABEL, tickAgentPlist(resolvedPort))) {
     failed.push(SCHEDULER_TICK_AGENT_LABEL);
   }
   if (failed.length > 0) {
