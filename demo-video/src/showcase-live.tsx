@@ -12,7 +12,7 @@ import {
 
 import switchyLogo from "../../landing/public/switchy-logo.png";
 
-export type ShowcaseTheme = "light" | "dark";
+type ShowcaseTheme = "light" | "dark";
 
 interface Palette {
   glow: string;

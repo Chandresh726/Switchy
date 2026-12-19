@@ -2,15 +2,17 @@
 
 import { useEffect } from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Power } from "lucide-react";
 import { toast } from "sonner";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { getLifecycleStatus, patchLifecyclePreferences } from "@/lib/api/clients/lifecycle";
+import { patchLifecyclePreferences } from "@/lib/api/clients/lifecycle";
 import { queryKeys } from "@/lib/query-keys";
+
+import { useLifecycleStatus } from "./use-lifecycle-status";
 
 interface ApplicationSettingsProps {
   keepDeviceAwake: boolean;
@@ -19,11 +21,7 @@ interface ApplicationSettingsProps {
 
 export const ApplicationSettings = ({ keepDeviceAwake, onKeepDeviceAwakeChange }: ApplicationSettingsProps) => {
   const client = useQueryClient();
-  const { data, error } = useQuery({
-    queryKey: queryKeys.runtime.lifecycle(),
-    queryFn: getLifecycleStatus,
-    refetchInterval: (query) => query.state.data?.supported === false ? false : 5000,
-  });
+  const { data, error } = useLifecycleStatus();
   const save = useMutation({
     mutationFn: patchLifecyclePreferences,
     onSuccess: () => { void client.invalidateQueries({ queryKey: queryKeys.runtime.lifecycle() }); },

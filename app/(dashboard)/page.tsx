@@ -176,7 +176,6 @@ export default function DashboardPage() {
     queryKey: [...queryKeys.stats.all, "dashboard"],
     queryFn: ({ signal }) => getDashboard(signal),
     refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
   });
   const currentTime = useCurrentTime(dashboardQuery.dataUpdatedAt);
   const section = <T,>(key: string, data: T | null | undefined) => {

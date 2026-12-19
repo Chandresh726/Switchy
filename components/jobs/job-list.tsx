@@ -344,7 +344,6 @@ export function JobList() {
   const { data, dataUpdatedAt, error, isError, isLoading, isFetching, refetch } = useQuery<JobsResponse>({
     queryKey: queryKeys.jobs.list(queryParams),
     refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
     queryFn: async ({ signal }) => {
       return getJobs(queryParams, signal);
     },

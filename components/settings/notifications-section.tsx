@@ -19,7 +19,6 @@ import {
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { getLifecycleStatus } from "@/lib/api/clients/lifecycle";
 import {
   getNativeNotificationPermission,
   getNotificationHistory,
@@ -32,6 +31,8 @@ import { patchSettings } from "@/lib/api/clients/settings";
 import { getApiErrorMessage } from "@/lib/api/error-presentation";
 import type { NativeNotificationPermission } from "@/lib/api/contracts/notifications";
 import { cacheOwnership, queryKeys } from "@/lib/query-keys";
+
+import { useLifecycleStatus } from "./use-lifecycle-status";
 
 const MATCH_THRESHOLDS = [60, 70, 75, 80, 85, 90] as const;
 
@@ -49,7 +50,7 @@ export function NotificationsSection({ enabled, threshold }: NotificationsSectio
     setSelectedThreshold(String(threshold));
   }
 
-  const host = useQuery({ queryKey: queryKeys.runtime.lifecycle(), queryFn: getLifecycleStatus });
+  const host = useLifecycleStatus();
   const unsupported = host.data?.nativeNotificationsSupported === false;
   const canConfigure = host.data?.nativeNotificationsSupported === true;
   const alertsEnabled = canConfigure && enabled;
