@@ -19,5 +19,4 @@ await build({
   format: "esm",
   packages: "external",
   banner: { js: "#!/usr/bin/env node" },
-  sourcemap: true,
 });

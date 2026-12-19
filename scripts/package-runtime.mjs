@@ -304,7 +304,6 @@ await build({
   format: "cjs",
   external: ["better-sqlite3"],
   alias: { "@": projectDirectory },
-  sourcemap: true,
 });
 await build({
   entryPoints: [path.join(projectDirectory, "packages/cli/src/lifecycle-worker.ts")],

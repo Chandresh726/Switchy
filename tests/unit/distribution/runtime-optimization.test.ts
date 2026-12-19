@@ -19,15 +19,29 @@ it.each(targets)("prunes SQLite for %s and preserves module paths through a tar 
       await mkdir(path.join(pkg, "deps"));
       await writeFile(path.join(pkg, "deps/sqlite.c"), "build source");
       await writeFile(path.join(pkg, "package.json"), JSON.stringify({ name: "better-sqlite3" }));
+      await writeFile(path.join(pkg, "index.js"), "module.exports = {};");
+      await writeFile(path.join(pkg, "index.js.map"), "{\"version\":3}");
+      await writeFile(path.join(pkg, "index.d.ts"), "export {};");
+      await writeFile(path.join(pkg, "index.d.ts.map"), "{\"version\":3}");
+      await writeFile(path.join(pkg, "README.md"), "# better-sqlite3");
       await writeFile(path.join(pkg, "LICENSE"), "license");
+      await writeFile(path.join(pkg, "NOTICE"), "notice");
       for (const platform of [...targets, "linuxmusl-x64", "darwin-x64"]) await writeFile(path.join(pkg, `prebuilds/${platform}.node`), `binding for ${platform}`);
     }
     await mkdir(path.join(runtime, ".next/static"));
     await writeFile(path.join(runtime, ".next/static/license.txt"), "license");
     const optimized = await optimizeRuntime(runtime, target);
     expect(optimized.linkedFiles).toBeGreaterThan(0);
+    expect(optimized.prunedFiles).toBe(6);
+    expect(optimized.prunedBytes).toBeGreaterThan(0);
     expect(await readdir(path.join(sqlite, "prebuilds"))).toEqual([`${target}.node`]);
     expect(await stat(path.join(sqlite, "deps")).catch(() => null)).toBeNull();
+    expect(await stat(path.join(sqlite, "index.d.ts")).catch(() => null)).toBeNull();
+    expect(await stat(path.join(sqlite, "index.d.ts.map")).catch(() => null)).toBeNull();
+    expect(await stat(path.join(sqlite, "README.md")).catch(() => null)).toBeNull();
+    expect((await stat(path.join(sqlite, "index.js"))).isFile()).toBe(true);
+    expect((await stat(path.join(sqlite, "index.js.map"))).isFile()).toBe(true);
+    expect((await stat(path.join(sqlite, "NOTICE"))).isFile()).toBe(true);
     if (process.platform !== "win32") {
       expect((await stat(path.join(sqlite, "LICENSE"))).ino).toBe((await stat(path.join(alias, "LICENSE"))).ino);
       expect((await stat(path.join(sqlite, "LICENSE"))).ino).not.toBe((await stat(path.join(runtime, ".next/static/license.txt"))).ino);

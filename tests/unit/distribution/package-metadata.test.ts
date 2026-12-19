@@ -24,6 +24,7 @@ describe("Switchy distribution metadata", () => {
       license: string;
       private?: boolean;
       bin: Record<string, string>;
+      files: string[];
       publishConfig: { access: string };
     };
 
@@ -39,6 +40,7 @@ describe("Switchy distribution metadata", () => {
       name: "@chandresh726/switchy",
       license: application.license,
       bin: { switchy: "dist/cli.js" },
+      files: ["dist/cli.js", "README.md"],
       publishConfig: { access: "public" },
     });
     expect(cli.version).toMatch(/^\d+\.\d+\.\d+$/u);
