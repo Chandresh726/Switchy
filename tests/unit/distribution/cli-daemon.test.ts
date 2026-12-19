@@ -1,9 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
+import { expect, it, vi } from "vitest";
 
-import { afterEach, expect, it, vi } from "vitest";
-
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import { writeJsonFileAtomic } from "../../../packages/cli/src/files";
 import { serveLifecycle } from "../../../packages/cli/src/lifecycle-daemon";
 import { ensureSwitchyDirectories, getSwitchyPaths } from "../../../packages/cli/src/paths";
@@ -18,11 +15,10 @@ vi.mock("node:fs", async (original) => ({
   },
 }));
 vi.mock("../../../packages/cli/src/lifecycle-manager", () => ({ lifecycleTick: mocks.tick }));
-let root: string;
-afterEach(async () => { vi.unstubAllEnvs(); if (root) await rm(root, { recursive: true, force: true }); });
+const tempDirs = createTempDirectoryTracker("switchy-daemon-");
 
 it("keeps one manager owner and wakes an existing worker for preference changes", async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "switchy-daemon-"));
+  const root = await tempDirs.create();
   vi.stubEnv("SWITCHY_HOME", root);
   const paths = getSwitchyPaths();
   await ensureSwitchyDirectories(paths);

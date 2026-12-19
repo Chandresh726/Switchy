@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Script } from "node:vm";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 
 import { readJsonFile, withDirectoryLock, writeJsonFileAtomic } from "../../../packages/cli/src/files";
 import { compareVersions, lifecycleFiles, readPreferences } from "../../../packages/cli/src/lifecycle-state";
@@ -30,13 +31,14 @@ vi.mock("../../../packages/cli/src/runtime", async (original) => ({
   ensurePlaywrightBrowser: vi.fn(), runDatabaseMigration: vi.fn(),
 }));
 
+const tempDirs = createTempDirectoryTracker("switchy-update-test-");
 let root: string;
 let paths: ReturnType<typeof getSwitchyPaths>;
 
 beforeEach(async () => {
   vi.clearAllMocks();
   processManager.getRunningProcess.mockResolvedValue(null);
-  root = await mkdtemp(path.join(os.tmpdir(), "switchy-update-test-"));
+  root = await tempDirs.create();
   paths = getSwitchyPaths(root);
   await ensureSwitchyDirectories(paths);
   await mkdir(paths.productionData, { recursive: true });
@@ -45,10 +47,6 @@ beforeEach(async () => {
   await writeJsonFileAtomic(path.join(paths.versions, "1.1.0/switchy-runtime.json"), { lifecycleProtocol: 2 });
   await writeFile(path.join(paths.productionData, "switchy.db"), "before migration");
   await writeJsonFileAtomic(paths.currentVersion, { schemaVersion: 1, version: "1.0.0" });
-});
-afterEach(async () => {
-  vi.unstubAllGlobals();
-  await rm(root, { recursive: true, force: true });
 });
 
 describe("Switchy lifecycle", () => {

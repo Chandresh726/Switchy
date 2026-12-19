@@ -1,9 +1,8 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
+import { mkdir } from "node:fs/promises";
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import { writeJsonFileAtomic } from "../../../packages/cli/src/files";
 import { lifecycleTick } from "../../../packages/cli/src/lifecycle-manager";
 import { enqueueUpdateRequest, nextUpdateRequest, lifecycleFiles, readPreferences } from "../../../packages/cli/src/lifecycle-state";
@@ -13,23 +12,19 @@ const mocks = vi.hoisted(() => ({ start: vi.fn(), running: vi.fn(), latest: vi.f
 vi.mock("../../../packages/cli/src/process-manager", () => ({ getRunningProcess: mocks.running, startSwitchyProcess: mocks.start }));
 vi.mock("../../../packages/cli/src/release", () => ({ resolveLatestStableVersion: mocks.latest }));
 vi.mock("../../../packages/cli/src/updater", () => ({ installUpdate: mocks.update, downloadUpdate: mocks.download, recoverInterruptedUpdate: mocks.recover }));
-let root: string;
+const tempDirs = createTempDirectoryTracker("switchy-lifecycle-test-");
 let paths: ReturnType<typeof getSwitchyPaths>;
 
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.running.mockResolvedValue(null);
   mocks.start.mockResolvedValue({ version: "1.9.0", port: 6767 });
-  root = await mkdtemp(path.join(os.tmpdir(), "switchy-lifecycle-test-"));
+  const root = await tempDirs.create();
   vi.stubEnv("SWITCHY_HOME", root);
   paths = getSwitchyPaths(root);
   await ensureSwitchyDirectories(paths);
   await mkdir(paths.productionData, { recursive: true });
   await writeJsonFileAtomic(paths.currentVersion, { schemaVersion: 1, version: "1.9.0" });
-});
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  await rm(root, { recursive: true, force: true });
 });
 
 it("starts the installed version offline without checking releases when automatic updates are off", async () => {

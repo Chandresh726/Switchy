@@ -1,19 +1,18 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import { getSwitchyPaths } from "../../../packages/cli/src/paths";
 import { lifecycleFiles } from "../../../packages/cli/src/lifecycle-state";
 import { readJsonFile } from "../../../packages/cli/src/files";
 import { runtimeEnvironment, saveStartupEnvironment } from "../../../packages/cli/src/startup-environment";
 
-let root: string;
-afterEach(async () => { vi.unstubAllEnvs(); if (root) await rm(root, { recursive: true, force: true }); });
+const tempDirs = createTempDirectoryTracker("switchy-environment-");
 
 it("retains tool discovery under a minimal startup environment without saving shell credentials", async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "switchy-environment-"));
+  const root = await tempDirs.create();
   const paths = getSwitchyPaths(root);
   await mkdir(lifecycleFiles(paths).host, { recursive: true });
   const tools = path.join(root, "my-tools");

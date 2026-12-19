@@ -1,22 +1,20 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import { writeJsonFileAtomic } from "../../../packages/cli/src/files";
 import { ensureSwitchyDirectories, getSwitchyPaths } from "../../../packages/cli/src/paths";
 import { getRunningProcess, stopSwitchy } from "../../../packages/cli/src/process-manager";
 
-const tempDirs: string[] = [];
 const children: ChildProcess[] = [];
 
 async function makeTempPaths() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "switchy-pm-test-"));
-  tempDirs.push(root);
+  const root = await tempDirs.create();
   const paths = getSwitchyPaths(root);
   await ensureSwitchyDirectories(paths);
   return paths;
@@ -28,10 +26,9 @@ afterEach(async () => {
       try { child.kill("SIGKILL"); } catch { /* ignore */ }
     }
   }
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))
-  );
+  await tempDirs.cleanup();
 });
+const tempDirs = createTempDirectoryTracker("switchy-pm-test-");
 
 describe("Switchy CLI process manager", () => {
   it("cleans up the runtime lock file when stopSwitchy stops a process", async () => {

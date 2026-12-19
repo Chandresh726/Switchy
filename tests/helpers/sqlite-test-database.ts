@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,6 +20,27 @@ interface SqliteDatabaseOptions extends SqliteConnectionOptions {
 
 const createDrizzleDatabase = (connection: Database.Database) =>
   drizzle(connection, { schema });
+
+// Lazily migrated per-module in-memory template buffers keyed by migrations folder.
+// Each test writes the serialized standalone SQLite image to its own temp file without
+// creating shared template directories that can leak when Vitest terminates workers.
+const templateBuffersByFolder = new Map<string, Buffer>();
+
+function getMigratedTemplateBuffer(migrationsFolder: string): Buffer {
+  const cached = templateBuffersByFolder.get(migrationsFolder);
+  if (cached) return cached;
+
+  const connection = new Database(":memory:");
+  try {
+    connection.pragma("foreign_keys = ON");
+    migrateLocalDatabase(createDrizzleDatabase(connection), migrationsFolder);
+    const buffer = connection.serialize();
+    templateBuffersByFolder.set(migrationsFolder, buffer);
+    return buffer;
+  } finally {
+    connection.close();
+  }
+}
 
 export function createSqliteTestHarness(prefix: string) {
   const connections: Database.Database[] = [];
@@ -49,10 +70,13 @@ export function createSqliteTestHarness(prefix: string) {
     const directory = mkdtempSync(join(tmpdir(), prefix));
     directories.push(directory);
     const path = join(directory, options.fileName ?? "switchy.db");
-    const opened = connect(path, options);
     if (options.migrate !== false) {
-      migrateLocalDatabase(opened.database, join(process.cwd(), "drizzle"));
+      writeFileSync(
+        path,
+        getMigratedTemplateBuffer(join(process.cwd(), "drizzle"))
+      );
     }
+    const opened = connect(path, options);
     return { ...opened, path };
   };
 
