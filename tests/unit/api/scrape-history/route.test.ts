@@ -14,10 +14,7 @@ const store = vi.hoisted(() => ({
   list: vi.fn(),
 }));
 
-vi.mock("@/lib/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api")>()),
-  assertAppRequest: store.assertAppRequest,
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: store.assertAppRequest }));
 
 vi.mock("@/lib/scraper", () => ({
   getLocalScrapeQueueService: () => ({

@@ -9,9 +9,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
 }));
 
-vi.mock("@/lib/api", () => ({
-  assertAppRequest: mocks.assertAppRequest,
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: mocks.assertAppRequest }));
 
 vi.mock("@/lib/db", () => ({
   db: {

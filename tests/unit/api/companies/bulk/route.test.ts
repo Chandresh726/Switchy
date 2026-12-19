@@ -8,10 +8,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
 }));
 
-vi.mock("@/lib/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api")>()),
-  assertAppRequest: mocks.assertAppRequest,
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: mocks.assertAppRequest }));
 
 vi.mock("@/lib/db", () => ({
   db: {

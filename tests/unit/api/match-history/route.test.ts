@@ -142,25 +142,13 @@ describe("match history detail", () => {
       jobAnalysisId: "analysis-1",
       adjudicationRunId: "adjudication-run",
     };
-    const job = {
-      id: 42,
-      title: "Engineer",
-      description: "Build services",
-      location: null,
-      locationType: "remote",
-      seniorityLevel: "mid",
-      department: "Engineering",
-      employmentType: "full-time",
-      salary: null,
-    };
     mocks.select
       .mockImplementationOnce(() => selectSession([session]))
       .mockImplementationOnce(() => selectWhere([{ value: logs.length }]))
       .mockImplementationOnce(() => selectLogs(logs))
       .mockImplementationOnce(() => selectWhere([result]))
       .mockImplementationOnce(() => selectWhere([{ id: "analysis-1", aiRunId: "analysis-run" }]))
-      .mockImplementationOnce(() => selectWhere([]))
-      .mockImplementationOnce(() => selectWhere([job]));
+      .mockImplementationOnce(() => selectWhere([]));
     mocks.getMatchPresentations.mockResolvedValue(new Map([[42, {
       matchResultId: "result-linked",
       matchStale: false,
@@ -170,6 +158,11 @@ describe("match history detail", () => {
     const body = await response.json();
 
     expect(response.status).toBe(200);
+    expect(mocks.getMatchPresentations).toHaveBeenCalledWith(
+      [{ id: 42 }],
+      undefined,
+      { includeStale: false, summaryOnly: true }
+    );
     expect(body.logs[0]).toMatchObject({
       score: 88,
       matchResultId: "result-linked",
@@ -216,8 +209,7 @@ describe("match history detail", () => {
         jobId: 42,
         analysisRunId: "analysis-run",
         matchRunId: null,
-      }]))
-      .mockImplementationOnce(() => selectWhere([]));
+      }]));
     mocks.getMatchPresentations.mockResolvedValue(new Map());
 
     const response = await getDetail("session-1");
@@ -267,25 +259,13 @@ describe("match history detail", () => {
       id: `analysis-${log.jobId}`,
       aiRunId: `analysis-run-${log.jobId}`,
     }));
-    const jobRows = logs.map((log) => ({
-      id: log.jobId,
-      title: `Job ${log.jobId}`,
-      description: "Description",
-      location: null,
-      locationType: "remote",
-      seniorityLevel: null,
-      department: null,
-      employmentType: "full-time",
-      salary: null,
-    }));
     mocks.select
       .mockImplementationOnce(() => selectSession([{ id: "session-large" }]))
       .mockImplementationOnce(() => selectWhere([{ value: 401 }]))
       .mockImplementationOnce(() => selectLogs(logs))
       .mockImplementationOnce(() => selectWhere(results))
       .mockImplementationOnce(() => selectWhere(analyses))
-      .mockImplementationOnce(() => selectWhere([]))
-      .mockImplementationOnce(() => selectWhere(jobRows));
+      .mockImplementationOnce(() => selectWhere([]));
     mocks.getMatchPresentations.mockResolvedValue(new Map(results.map((result) => [
       result.jobId,
       { matchResultId: result.id, matchStale: false },
@@ -309,7 +289,7 @@ describe("match history detail", () => {
     expect(response.status).toBe(200);
     expect(body.logs).toHaveLength(count);
     expect(body.logPagination).toEqual({ total: 401, limit: 50, offset: 0, hasMore: true });
-    expect(mocks.select).toHaveBeenCalledTimes(7);
+    expect(mocks.select).toHaveBeenCalledTimes(6);
     expect(mocks.getAIRunSummaries).toHaveBeenCalledWith(
       Array.from({ length: count }, (_, index) => [
         `adjudication-run-${index + 1}`,

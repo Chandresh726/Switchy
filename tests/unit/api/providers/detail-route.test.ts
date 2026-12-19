@@ -1,6 +1,8 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
+
 const mocks = vi.hoisted(() => ({
   deleteProvider: vi.fn(),
   requireProviderById: vi.fn(),
@@ -55,10 +57,9 @@ describe("/api/providers/[id]", () => {
       ],
       manualModelIds: ["claude-model"],
     };
-    const request = new NextRequest("http://localhost/api/providers/custom-1", {
+    const request = createAuthenticatedRequest("/api/providers/custom-1", {
       method: "PATCH",
-      headers: { origin: "http://localhost", "x-switchy-request": "true" },
-      body: JSON.stringify(body),
+      body,
     });
 
     const response = await PATCH(request, {
@@ -74,12 +75,9 @@ describe("/api/providers/[id]", () => {
     mocks.updateProvider.mockRejectedValue(new Error(
       "Rejected replacement-secret and stored-secret"
     ));
-    const request = new NextRequest("http://localhost/api/providers/custom-1", {
+    const request = createAuthenticatedRequest("/api/providers/custom-1", {
       method: "PATCH",
-      headers: { origin: "http://localhost", "x-switchy-request": "true" },
-      body: JSON.stringify({
-        headers: [{ name: "X-Route", value: "replacement-secret" }],
-      }),
+      body: { headers: [{ name: "X-Route", value: "replacement-secret" }] },
     });
 
     const response = await PATCH(request, {
@@ -93,9 +91,8 @@ describe("/api/providers/[id]", () => {
   });
 
   it("deletes a custom provider through the shared lifecycle service", async () => {
-    const request = new NextRequest("http://localhost/api/providers/custom-1", {
+    const request = createAuthenticatedRequest("/api/providers/custom-1", {
       method: "DELETE",
-      headers: { origin: "http://localhost", "x-switchy-request": "true" },
     });
 
     const response = await DELETE(request, {

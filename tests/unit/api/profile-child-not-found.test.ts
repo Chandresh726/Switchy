@@ -1,6 +1,6 @@
-import { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   returningRows: [] as unknown[],
@@ -31,17 +31,8 @@ import { DELETE as deleteEducation, PATCH as updateEducation } from "@/app/api/p
 import { DELETE as deleteExperience, PATCH as updateExperience } from "@/app/api/profile/experience/[id]/route";
 import { DELETE as deleteSkill } from "@/app/api/profile/skills/[id]/route";
 
-function mutationRequest(url: string, method: "DELETE" | "PATCH", body?: unknown): NextRequest {
-  return new NextRequest(url, {
-    method,
-    headers: {
-      origin: "http://localhost",
-      "x-switchy-request": "true",
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-}
+const mutationRequest = (url: string, method: "DELETE" | "PATCH", body?: unknown) =>
+  createAuthenticatedRequest(url, { method, body });
 
 async function expectNotFound(response: Response, code: string): Promise<void> {
   expect(response.status).toBe(404);

@@ -1,6 +1,6 @@
-import type { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   streamGeneratedContent: vi.fn(),
@@ -12,19 +12,8 @@ vi.mock("@/lib/ai/writing/content-service", () => ({
 
 import { POST } from "@/app/api/ai/content/stream/route";
 
-const HEADERS = {
-  "Content-Type": "application/json",
-  origin: "http://localhost",
-  "x-switchy-request": "true",
-};
-
-function request(body: Record<string, unknown>) {
-  return new Request("http://localhost/api/ai/content/stream", {
-    method: "POST",
-    headers: HEADERS,
-    body: JSON.stringify(body),
-  }) as NextRequest;
-}
+const request = (body: Record<string, unknown>) =>
+  createAuthenticatedRequest("/api/ai/content/stream", { method: "POST", body });
 
 describe("POST /api/ai/content/stream", () => {
   beforeEach(() => vi.clearAllMocks());

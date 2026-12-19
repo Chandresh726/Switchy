@@ -4,17 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   assertAppRequest: vi.fn(),
-  handleApiError: vi.fn(),
   fetchCompanyJobIds: vi.fn(),
   completeEmptyMatchSession: vi.fn(),
   queueMatchWork: vi.fn(),
 }));
 
-vi.mock("@/lib/api", () => ({
-  assertAppRequest: mocks.assertAppRequest,
-  handleApiError: mocks.handleApiError,
-  ValidationError: class ValidationError extends Error {},
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: mocks.assertAppRequest }));
 vi.mock("@/lib/ai/work-items", () => ({
   completeEmptyMatchSession: mocks.completeEmptyMatchSession,
   fetchCompanyJobIds: mocks.fetchCompanyJobIds,

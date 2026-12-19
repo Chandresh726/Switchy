@@ -1,17 +1,7 @@
-import { NextRequest, NextResponse } from "next/server";
-
 import { getLocalCLIStatus } from "@/lib/ai/local-cli/service";
-import { handleApiError } from "@/lib/api";
+import { apiRoute } from "@/lib/api";
 import { localCLIStatusQuerySchema } from "@/lib/api/contracts/providers";
 
-export async function GET(request: NextRequest) {
-  try {
-    const { provider } = localCLIStatusQuerySchema.parse(
-      Object.fromEntries(request.nextUrl.searchParams)
-    );
-
-    return NextResponse.json(await getLocalCLIStatus(provider));
-  } catch (error) {
-    return handleApiError(error, { request, fallbackMessage: "Failed to check local CLI", fallbackCode: "provider_validation_failed" });
-  }
-}
+export const GET = apiRoute((request) =>
+  getLocalCLIStatus(localCLIStatusQuerySchema.parse(Object.fromEntries(request.nextUrl.searchParams)).provider),
+{ fallbackMessage: "Failed to check local CLI", fallbackCode: "provider_validation_failed" });

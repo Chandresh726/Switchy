@@ -6,10 +6,7 @@ const mocks = vi.hoisted(() => ({
   uploadResume: vi.fn(),
 }));
 
-vi.mock("@/lib/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api")>()),
-  assertAppRequest: vi.fn(),
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: vi.fn() }));
 
 vi.mock("@/lib/application/profile-resume-service", () => ({
   uploadResume: mocks.uploadResume,

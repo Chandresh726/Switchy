@@ -5,12 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AIError } from "@/lib/ai/shared/errors";
 import { ValidationError } from "@/lib/api";
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
-const APP_HEADERS = {
-  "Content-Type": "application/json",
-  origin: "http://localhost",
-  "x-switchy-request": "true",
-};
+const postContent = (body: unknown) =>
+  createAuthenticatedRequest("/api/ai/content", { method: "POST", body });
 
 const mocks = vi.hoisted(() => ({
   getContentByJobAndType: vi.fn(),
@@ -32,13 +30,7 @@ describe("POST /api/ai/content", () => {
   });
 
   it("returns 400 with typed code for invalid request payload", async () => {
-    const request = new Request("http://localhost/api/ai/content", {
-      method: "POST",
-      headers: APP_HEADERS,
-      body: JSON.stringify({ jobId: "bad", type: "invalid-type" }),
-    });
-
-    const response = await POST(request as NextRequest);
+    const response = await POST(postContent({ jobId: "bad", type: "invalid-type" }));
     const body = await response.json();
 
     expect(response.status).toBe(400);
@@ -58,13 +50,7 @@ describe("POST /api/ai/content", () => {
       history: [],
     });
 
-    const request = new Request("http://localhost/api/ai/content", {
-      method: "POST",
-      headers: APP_HEADERS,
-      body: JSON.stringify({ jobId: 42, type: "recruiter_follow_up" }),
-    });
-
-    const response = await POST(request as NextRequest);
+    const response = await POST(postContent({ jobId: 42, type: "recruiter_follow_up" }));
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -116,12 +102,7 @@ describe("POST /api/ai/content", () => {
   it("maps delete failures to typed internal error payload", async () => {
     mocks.clearAllGeneratedContent.mockRejectedValue(new Error("boom"));
 
-    const response = await DELETE(new Request("http://localhost/api/ai/content", {
-      headers: {
-        origin: "http://localhost",
-        "x-switchy-request": "true",
-      },
-    }) as NextRequest);
+    const response = await DELETE(createAuthenticatedRequest("/api/ai/content", { method: "DELETE" }));
     const body = await response.json();
 
     expect(response.status).toBe(500);
@@ -141,13 +122,8 @@ describe("POST /api/ai/content", () => {
       responseBody: "SENTINEL_PROVIDER_BODY",
       isRetryable: true,
     }));
-    const request = new Request("http://localhost/api/ai/content", {
-      method: "POST",
-      headers: APP_HEADERS,
-      body: JSON.stringify({ jobId: 42, type: "cover_letter" }),
-    });
 
-    const response = await POST(request as NextRequest);
+    const response = await POST(postContent({ jobId: 42, type: "cover_letter" }));
     const body = await response.json();
 
     expect(response.status).toBe(500);
@@ -165,13 +141,8 @@ describe("POST /api/ai/content", () => {
       message: "Generated content quality was too low. Please try again.",
       retryable: false,
     }));
-    const request = new Request("http://localhost/api/ai/content", {
-      method: "POST",
-      headers: APP_HEADERS,
-      body: JSON.stringify({ jobId: 42, type: "cover_letter" }),
-    });
 
-    const response = await POST(request as NextRequest);
+    const response = await POST(postContent({ jobId: 42, type: "cover_letter" }));
     const body = await response.json();
 
     expect(response.status).toBe(422);
@@ -190,13 +161,7 @@ describe("POST /api/ai/content", () => {
       )
     );
 
-    const request = new Request("http://localhost/api/ai/content", {
-      method: "POST",
-      headers: APP_HEADERS,
-      body: JSON.stringify({ jobId: 1458, type: "recruiter_follow_up" }),
-    });
-
-    const response = await POST(request as NextRequest);
+    const response = await POST(postContent({ jobId: 1458, type: "recruiter_follow_up" }));
     const body = await response.json();
 
     expect(response.status).toBe(400);

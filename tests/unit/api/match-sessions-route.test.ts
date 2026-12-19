@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   stopAIWorkSession: vi.fn(),
 }));
 
-vi.mock("@/lib/api", () => ({ assertAppRequest: mocks.assertAppRequest }));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: mocks.assertAppRequest }));
 vi.mock("@/lib/ai/work-items", () => ({
   getAIWorkSession: mocks.getAIWorkSession,
   stopAIWorkSession: mocks.stopAIWorkSession,

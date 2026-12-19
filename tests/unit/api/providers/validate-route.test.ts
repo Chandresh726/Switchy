@@ -1,8 +1,7 @@
-import type { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AIError } from "@/lib/ai/shared/errors";
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   getProviderValidationContext: vi.fn(),
@@ -42,14 +41,10 @@ describe("POST /api/providers/[id]/validate", () => {
       status: "not_installed",
       statusMessage: "Provider is not installed",
     });
-    const request = new Request("http://localhost/api/providers/local-1/validate", {
+    const request = createAuthenticatedRequest("/api/providers/local-1/validate", {
       method: "POST",
-      headers: {
-        origin: "http://localhost",
-        "x-switchy-request": "true",
-        "x-request-id": "provider-request-1",
-      },
-    }) as NextRequest;
+      headers: { "x-request-id": "provider-request-1" },
+    });
 
     const response = await POST(request, {
       params: Promise.resolve({ id: "local-1" }),
@@ -76,10 +71,7 @@ describe("POST /api/providers/[id]/validate", () => {
     mocks.getProviderModels.mockResolvedValue({
       models: [{ modelId: "proxy-model" }, { modelId: "manual-model" }],
     });
-    const request = new Request("http://localhost/api/providers/custom-1/validate", {
-      method: "POST",
-      headers: { origin: "http://localhost", "x-switchy-request": "true" },
-    }) as NextRequest;
+    const request = createAuthenticatedRequest("/api/providers/custom-1/validate", { method: "POST" });
 
     const response = await POST(request, {
       params: Promise.resolve({ id: "custom-1" }),
@@ -106,10 +98,7 @@ describe("POST /api/providers/[id]/validate", () => {
     mocks.getProviderModels.mockRejectedValue(new Error(
       "Upstream echoed proxy-secret and header-secret"
     ));
-    const request = new Request("http://localhost/api/providers/custom-1/validate", {
-      method: "POST",
-      headers: { origin: "http://localhost", "x-switchy-request": "true" },
-    }) as NextRequest;
+    const request = createAuthenticatedRequest("/api/providers/custom-1/validate", { method: "POST" });
 
     const response = await POST(request, {
       params: Promise.resolve({ id: "custom-1" }),
@@ -130,14 +119,10 @@ describe("POST /api/providers/[id]/validate", () => {
       type: "timeout",
       message: "Custom provider model discovery timed out",
     }));
-    const request = new Request("http://localhost/api/providers/custom-1/validate", {
+    const request = createAuthenticatedRequest("/api/providers/custom-1/validate", {
       method: "POST",
-      headers: {
-        origin: "http://localhost",
-        "x-switchy-request": "true",
-        "x-request-id": "custom-timeout-1",
-      },
-    }) as NextRequest;
+      headers: { "x-request-id": "custom-timeout-1" },
+    });
 
     const response = await POST(request, {
       params: Promise.resolve({ id: "custom-1" }),
