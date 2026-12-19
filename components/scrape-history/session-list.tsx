@@ -1,30 +1,27 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
 import { Briefcase, CheckCircle2, History, Loader2, Timer } from "lucide-react";
 
-import { SessionCard } from "./session-card";
-import { SessionGroups } from "@/components/history/shared/session-groups";
 import { OverviewCard } from "@/components/history/shared/overview-card";
+import { SessionGroups } from "@/components/history/shared/session-groups";
+import { ApiErrorState } from "@/components/ui/api-error-state";
+import { Pagination } from "@/components/ui/pagination";
+import { getScrapeHistoryList } from "@/lib/api/clients/history";
+import { historyPollingInterval } from "@/lib/hooks/history-polling";
+import { useHistoryPagination } from "@/lib/hooks/use-history-pagination";
+import { queryKeys } from "@/lib/query-keys";
 import {
   formatDurationMs,
   formatRelativeTime,
 } from "@/lib/utils/format";
-import { getScrapeHistoryList } from "@/lib/api/clients/history";
-import { queryKeys } from "@/lib/query-keys";
-import { historyPollingInterval } from "@/lib/hooks/history-polling";
-import { ApiErrorState } from "@/components/ui/api-error-state";
+
+import { SessionCard } from "./session-card";
 
 export function SessionList() {
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: queryKeys.scrapeHistory.list(),
-    queryFn: async () => {
-      return getScrapeHistoryList();
-    },
-    refetchInterval: (query) => {
-      const sessions = query.state.data?.sessions || [];
-      return historyPollingInterval(sessions);
-    },
+  const { data, isLoading, error, refetch, totalCount, showPagination, paginationProps } = useHistoryPagination({
+    queryKey: queryKeys.scrapeHistory.list,
+    queryFn: getScrapeHistoryList,
+    refetchInterval: (history) => historyPollingInterval(history?.sessions || []),
   });
 
   if (isLoading) {
@@ -48,7 +45,7 @@ export function SessionList() {
   const sessions = data?.sessions || [];
   const stats = data?.stats;
 
-  if (sessions.length === 0) {
+  if (totalCount === 0 && sessions.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border py-12">
         <History className="h-12 w-12 text-muted-foreground" />
@@ -102,6 +99,15 @@ export function SessionList() {
         sessions={sessions}
         renderSession={(session) => <SessionCard key={session.id} session={session} />}
       />
+
+      {showPagination ? (
+        <Pagination
+          {...paginationProps}
+          ariaLabel="Scrape history pagination"
+          itemLabel="sessions"
+          pageSizeOptions={[10, 20, 50]}
+        />
+      ) : null}
     </div>
   );
 }

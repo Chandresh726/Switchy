@@ -1,9 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   CheckCircle2,
   FileText,
@@ -21,6 +19,7 @@ import { ApiErrorState } from "@/components/ui/api-error-state";
 import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
 import { getResumeHistoryList } from "@/lib/api/clients/history";
+import { useHistoryPagination } from "@/lib/hooks/use-history-pagination";
 import { queryKeys } from "@/lib/query-keys";
 import {
   formatDurationMs,
@@ -29,16 +28,11 @@ import {
 } from "@/lib/utils/format";
 
 export function ResumeHistoryTab() {
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const offset = (currentPage - 1) * pageSize;
-  const query = { limit: pageSize, offset };
-  const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: queryKeys.resumeHistory.list(query),
-    queryFn: () => getResumeHistoryList(query),
-    placeholderData: keepPreviousData,
-    refetchInterval: (query) => (
-      query.state.data?.entries.some((entry) => entry.parseState === "running")
+  const { data, isLoading, error, refetch, totalCount, showPagination, paginationProps } = useHistoryPagination({
+    queryKey: queryKeys.resumeHistory.list,
+    queryFn: getResumeHistoryList,
+    refetchInterval: (history) => (
+      history?.entries.some((entry) => entry.parseState === "running")
         ? RESUME_HISTORY_POLL_INTERVAL_MS
         : false
     ),
@@ -64,8 +58,6 @@ export function ResumeHistoryTab() {
 
   const entries = data?.entries ?? [];
   const stats = data?.stats;
-  const totalCount = data?.pagination.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
   if (totalCount === 0) {
     return (
@@ -156,20 +148,11 @@ export function ResumeHistoryTab() {
         </div>
       ))}
 
-      {totalPages > 1 ? (
+      {showPagination ? (
         <Pagination
-          currentPage={currentPage}
-          totalPages={totalPages}
-          totalCount={totalCount}
-          pageSize={pageSize}
+          {...paginationProps}
           ariaLabel="Resume history pagination"
           itemLabel="entries"
-          isFetching={isFetching}
-          onPageChange={setCurrentPage}
-          onPageSizeChange={(size) => {
-            setPageSize(size);
-            setCurrentPage(1);
-          }}
           pageSizeOptions={[10, 20, 50]}
         />
       ) : null}

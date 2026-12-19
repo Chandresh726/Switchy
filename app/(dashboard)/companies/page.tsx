@@ -94,15 +94,28 @@ function CompaniesPageContent() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [matchSessionId, setMatchSessionId] = useState<string | null>(null);
   const [scrapeSessionId, setScrapeSessionId] = useState<string | null>(null);
-  useScrapeSession(scrapeSessionId, (progress) => {
-    setScrapeSessionId(null);
-    if (progress.status === "failed") toast.error("Job refresh failed. See scrape history for details.");
-    else if (progress.status === "partial") toast.warning("Job refresh finished with errors. See scrape history for details.");
-    else toast.success("Job refresh finished");
-  });
+  useScrapeSession(
+    scrapeSessionId,
+    (progress) => {
+      setScrapeSessionId(null);
+      if (progress.status === "failed") toast.error("Job refresh failed. See scrape history for details.");
+      else if (progress.status === "partial") toast.warning("Job refresh finished with errors. See scrape history for details.");
+      else toast.success("Job refresh finished");
+    },
+    (error) => {
+      setScrapeSessionId(null);
+      toast.error(getApiErrorMessage(error, "Failed to load scrape progress"));
+    }
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
-  useMatchSession(matchSessionId, { onSettled: () => setMatchSessionId(null) });
+  useMatchSession(matchSessionId, {
+    onSettled: () => setMatchSessionId(null),
+    onPollError: (error) => {
+      setMatchSessionId(null);
+      toast.error(getApiErrorMessage(error, "Failed to load match progress"));
+    },
+  });
 
   useEffect(() => {
     if (searchParams.toString() === "") {

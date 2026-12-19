@@ -1,9 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import AIWritingHistoryPage from "@/app/(dashboard)/history/ai/writing/page";
+import { queryKeys } from "@/lib/query-keys";
+import { createTestQueryClient, renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -12,6 +13,28 @@ const mocks = vi.hoisted(() => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mocks.push }),
 }));
+
+function usageResponse(overrides: Record<string, unknown> = {}) {
+  return Response.json({
+    days: 7,
+    periodStart: "2026-07-08T00:00:00.000Z",
+    periodEnd: "2026-07-15T00:00:00.000Z",
+    executions: 0,
+    calls: 0,
+    succeeded: 0,
+    failed: 0,
+    running: 0,
+    cancelled: 0,
+    successRate: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    averageLatencyMs: 0,
+    capabilities: [],
+    failures: [],
+    ...overrides,
+  });
+}
 
 describe("AIWritingHistoryPage", () => {
   afterEach(() => {
@@ -27,38 +50,11 @@ describe("AIWritingHistoryPage", () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       if (url.startsWith("/api/ai/history?")) return historyResponse;
-      if (url === "/api/ai/usage?days=7&group=writing") {
-        return Promise.resolve(Response.json({
-          days: 7,
-          periodStart: "2026-07-08T00:00:00.000Z",
-          periodEnd: "2026-07-15T00:00:00.000Z",
-          executions: 0,
-          calls: 0,
-          succeeded: 0,
-          failed: 0,
-          running: 0,
-          cancelled: 0,
-          successRate: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          averageLatencyMs: 0,
-          capabilities: [],
-          failures: [],
-        }));
-      }
+      if (url === "/api/ai/usage?days=7&group=writing") return Promise.resolve(usageResponse());
       return Promise.resolve(new Response(null, { status: 404 }));
     });
     vi.stubGlobal("fetch", fetchMock);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <AIWritingHistoryPage />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<AIWritingHistoryPage />);
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith("/api/ai/history?limit=25&offset=0", {
@@ -173,36 +169,20 @@ describe("AIWritingHistoryPage", () => {
 
       }
       if (url === "/api/ai/usage?days=7&group=writing") {
-        return Response.json({
-          days: 7,
-          periodStart: "2026-07-08T00:00:00.000Z",
-          periodEnd: "2026-07-15T00:00:00.000Z",
+        return usageResponse({
           executions: 1,
           calls: 1,
           succeeded: 1,
-          failed: 0,
-          running: 0,
-          cancelled: 0,
           successRate: 100,
           inputTokens: 100,
           outputTokens: 20,
           totalTokens: 120,
           averageLatencyMs: 800,
-          capabilities: [],
-          failures: [],
         });
       }
       return new Response(null, { status: 404 });
     }));
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <AIWritingHistoryPage />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<AIWritingHistoryPage />);
 
     expect(await screen.findByText("Staff Engineer")).toBeTruthy();
     expect(screen.queryByText("Current #11")).toBeNull();
@@ -243,5 +223,78 @@ describe("AIWritingHistoryPage", () => {
     expect(mocks.push).toHaveBeenCalledWith(
       "/jobs/8/cover-letter?variantId=11"
     );
+  });
+
+  it("waits for an invalidated page 2 refetch to settle before clamping when results grow", async () => {
+    let resolvePage2: ((response: Response) => void) | undefined;
+    const summaryItem = (id: number, jobTitle: string) => ({
+      id,
+      jobId: id + 10,
+      type: "cover_letter",
+      currentVariantId: id * 10,
+      updatedAt: "2026-07-15T00:05:00.000Z",
+      jobTitle,
+      companyName: "Acme",
+      companyLogoUrl: null,
+      preview: "Draft preview",
+      displayVariantId: id * 10,
+      variantCount: 1,
+      copiedCount: 0,
+      discardedCount: 0,
+      latestRun: null,
+    });
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/ai/history?limit=25&offset=0") {
+        return Promise.resolve(
+          Response.json({
+            contents: [summaryItem(1, "Staff Engineer")],
+            pagination: { total: 26, limit: 25, offset: 0, hasMore: true },
+          })
+        );
+      }
+      if (url === "/api/ai/history?limit=25&offset=25") {
+        return new Promise<Response>((resolve) => {
+          resolvePage2 = resolve;
+        });
+      }
+      if (url === "/api/ai/usage?days=7&group=writing") {
+        return Promise.resolve(usageResponse());
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const queryClient = createTestQueryClient();
+    const page2Key = [...queryKeys.ai.history(), { limit: 25, offset: 25 }];
+    queryClient.setQueryData(page2Key, {
+      contents: [],
+      pagination: { total: 10, limit: 25, offset: 25, hasMore: false },
+    });
+    await queryClient.invalidateQueries({ queryKey: page2Key, refetchType: "none" });
+
+    renderWithQueryClient(<AIWritingHistoryPage />, queryClient);
+
+    expect(await screen.findByText("Staff Engineer")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Page 2" }));
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    const page1Calls = fetchMock.mock.calls.filter(
+      ([input]) => String(input) === "/api/ai/history?limit=25&offset=0"
+    );
+    expect(page1Calls).toHaveLength(1);
+
+    await act(async () => {
+      resolvePage2?.(
+        Response.json({
+          contents: [summaryItem(26, "Principal Engineer")],
+          pagination: { total: 30, limit: 25, offset: 25, hasMore: false },
+        })
+      );
+    });
+
+    expect(await screen.findByText("Principal Engineer")).toBeTruthy();
+    expect(screen.getByText("26-30 of 30 items")).toBeTruthy();
   });
 });

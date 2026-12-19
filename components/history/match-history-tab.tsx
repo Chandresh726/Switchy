@@ -1,30 +1,28 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, History, Loader2, Sparkles, Timer } from "lucide-react";
-import { AIUsageOverview } from "./ai-usage-overview";
-import { MatchSessionCard } from "./match-session-card";
-import { SessionGroups } from "@/components/history/shared/session-groups";
+
 import { OverviewCard } from "@/components/history/shared/overview-card";
+import { SessionGroups } from "@/components/history/shared/session-groups";
+import { ApiErrorState } from "@/components/ui/api-error-state";
+import { Pagination } from "@/components/ui/pagination";
+import { getMatchHistoryList } from "@/lib/api/clients/history";
+import { historyPollingInterval } from "@/lib/hooks/history-polling";
+import { useHistoryPagination } from "@/lib/hooks/use-history-pagination";
+import { queryKeys } from "@/lib/query-keys";
 import {
   formatDurationMs,
   formatRelativeTime,
 } from "@/lib/utils/format";
-import { getMatchHistoryList } from "@/lib/api/clients/history";
-import { queryKeys } from "@/lib/query-keys";
-import { historyPollingInterval } from "@/lib/hooks/history-polling";
-import { ApiErrorState } from "@/components/ui/api-error-state";
+
+import { AIUsageOverview } from "./ai-usage-overview";
+import { MatchSessionCard } from "./match-session-card";
 
 export function MatchHistoryTab() {
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: queryKeys.matchHistory.list(),
-    queryFn: async () => {
-      return getMatchHistoryList();
-    },
-    refetchInterval: (query) => {
-      const sessions = query.state.data?.sessions || [];
-      return historyPollingInterval(sessions);
-    },
+  const { data, isLoading, error, refetch, currentPage, totalCount, showPagination, paginationProps } = useHistoryPagination({
+    queryKey: queryKeys.matchHistory.list,
+    queryFn: getMatchHistoryList,
+    refetchInterval: (history) => historyPollingInterval(history?.sessions || []),
   });
 
   if (isLoading) {
@@ -48,7 +46,7 @@ export function MatchHistoryTab() {
   const sessions = data?.sessions || [];
   const stats = data?.stats;
 
-  if (sessions.length === 0) {
+  if (totalCount === 0 && sessions.length === 0) {
     return (
       <div className="space-y-6">
         <AIUsageOverview group="matching" />
@@ -78,7 +76,9 @@ export function MatchHistoryTab() {
             value={stats.totalSessions}
             icon={History}
             detail={
-              lastRunAt ? `Last run ${formatRelativeTime(lastRunAt)}` : undefined
+              currentPage === 1 && lastRunAt
+                ? `Last run ${formatRelativeTime(lastRunAt)}`
+                : undefined
             }
           />
           <OverviewCard
@@ -107,6 +107,15 @@ export function MatchHistoryTab() {
         sessions={sessions}
         renderSession={(session) => <MatchSessionCard key={session.id} session={session} />}
       />
+
+      {showPagination ? (
+        <Pagination
+          {...paginationProps}
+          ariaLabel="Match history pagination"
+          itemLabel="sessions"
+          pageSizeOptions={[10, 20, 50]}
+        />
+      ) : null}
     </div>
   );
 }

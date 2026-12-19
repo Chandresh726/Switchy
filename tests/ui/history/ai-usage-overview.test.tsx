@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AIUsageOverview } from "@/components/history/ai-usage-overview";
 import type { AIUsagePeriod } from "@/lib/ai/observability";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 function usage(
   days: AIUsagePeriod,
@@ -109,12 +109,7 @@ describe("AIUsageOverview", () => {
         url.includes("days=all") ? "all" : url.includes("days=30") ? 30 : 7
       ));
     }));
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <AIUsageOverview group="matching" />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<AIUsageOverview group="matching" />);
 
     expect(await screen.findByRole("heading", { name: "Matching AI usage" })).toBeTruthy();
     expect(await screen.findByText("Provider calls")).toBeTruthy();
@@ -240,12 +235,7 @@ describe("AIUsageOverview", () => {
       }
       return Response.json(usage(7));
     }));
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <AIUsageOverview group="matching" />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<AIUsageOverview group="matching" />);
 
     expect(await screen.findByText("12")).toBeTruthy();
     const periodSelect = screen.getByRole("combobox", { name: "Usage period" });
@@ -273,12 +263,7 @@ describe("AIUsageOverview", () => {
         "writing"
       ));
     }));
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <AIUsageOverview group="writing" />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<AIUsageOverview group="writing" />);
 
     expect(await screen.findByRole("heading", { name: "Writing AI usage" })).toBeTruthy();
     expect(screen.getByText("Cover letters, referrals, and follow-up telemetry.")).toBeTruthy();
@@ -336,13 +321,7 @@ describe("AIUsageOverview", () => {
       providers: [],
       failures: [],
     })));
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <AIUsageOverview group="matching" />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<AIUsageOverview group="matching" />);
 
     expect(await screen.findByText("Provider calls")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "View details" })).toBeNull();
@@ -380,13 +359,7 @@ describe("AIUsageOverview", () => {
       }],
       providers: [],
     })));
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <AIUsageOverview group="matching" />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<AIUsageOverview group="matching" />);
 
     await userEvent.click(await screen.findByRole("button", { name: "View details" }));
 
@@ -405,12 +378,7 @@ describe("AIUsageOverview", () => {
       .mockResolvedValueOnce(new Response(null, { status: 500 }))
       .mockResolvedValueOnce(Response.json(usage(7)));
     vi.stubGlobal("fetch", fetchMock);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <AIUsageOverview group="matching" />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<AIUsageOverview group="matching" />);
 
     expect((await screen.findByRole("alert")).textContent).toContain(
       "AI usage could not be loaded."
