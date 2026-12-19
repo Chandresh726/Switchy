@@ -144,50 +144,106 @@ function ensureEnum<T extends readonly string[]>(
   return parsed as T[number];
 }
 
+const NUMBER_SETTING_RANGES: Partial<Record<SettingKey, readonly [number, number]>> = {
+  matcher_batch_size: [1, 10],
+  matcher_max_retries: [1, 10],
+  matcher_concurrency_limit: [1, 10],
+  matcher_timeout_ms: [5_000, 120_000],
+  matcher_backoff_base_delay: [500, 10_000],
+  matcher_backoff_max_delay: [5_000, 120_000],
+  notifications_match_score_threshold: [0, 100],
+  scraper_max_parallel_scrapes: [
+    SCRAPER_SETTINGS.maxParallelScrapes.minimum,
+    SCRAPER_SETTINGS.maxParallelScrapes.maximum,
+  ],
+  scraper_history_retention_days: [
+    SCRAPER_SETTINGS.historyRetentionDays.minimum,
+    SCRAPER_SETTINGS.historyRetentionDays.maximum,
+  ],
+  scraper_stale_job_archive_days: [
+    SCRAPER_SETTINGS.staleJobArchiveDays.minimum,
+    SCRAPER_SETTINGS.staleJobArchiveDays.maximum,
+  ],
+};
+
+const BOOLEAN_SETTING_KEYS = new Set<SettingKey>([
+  "job_analysis_fallback_enabled",
+  "matcher_fallback_enabled",
+  "matcher_auto_match_after_scrape",
+  "notifications_enabled",
+  "scraper_keep_device_awake",
+  "scheduler_enabled",
+]);
+
+const NON_EMPTY_SETTING_KEYS = new Set<SettingKey>([
+  "matcher_model",
+  "job_analysis_model",
+  "resume_parser_model",
+  "ai_writing_model",
+]);
+
+const REASONING_SETTING_KEYS = new Set<SettingKey>([
+  "job_analysis_fallback_reasoning_effort",
+  "matcher_fallback_reasoning_effort",
+  "matcher_reasoning_effort",
+  "job_analysis_reasoning_effort",
+  "resume_parser_reasoning_effort",
+  "ai_writing_reasoning_effort",
+]);
+
+const TRIMMED_SETTING_KEYS = new Set<SettingKey>([
+  "matcher_provider_id",
+  "job_analysis_provider_id",
+  "resume_parser_provider_id",
+  "ai_writing_provider_id",
+  "codex_cli_executable",
+  "opencode_cli_executable",
+]);
+
+const ENUM_SETTING_VALUES: Partial<Record<SettingKey, readonly string[]>> = {
+  referral_tone: ["professional", "casual", "friendly", "flexible"],
+  follow_up_tone: ["professional", "casual", "friendly", "flexible"],
+  referral_length: ["short", "medium", "long"],
+  follow_up_length: ["short", "medium", "long"],
+  cover_letter_length: ["short", "medium", "long"],
+  cover_letter_tone: ["professional", "formal", "casual", "flexible"],
+};
+
 function normalizeTitleKeywords(value: unknown): string {
-  if (Array.isArray(value)) {
-    return JSON.stringify(
-      value
-        .filter((item): item is string => typeof item === "string")
-        .map((item) => item.trim())
-        .filter(Boolean)
+  const items = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? safeJsonParse<unknown>(value, null)
+      : undefined;
+
+  if (!Array.isArray(items)) {
+    throw new ValidationError(
+      typeof value === "string"
+        ? "scraper_filter_title_keywords must be a JSON array of strings"
+        : "scraper_filter_title_keywords must be an array or JSON array string",
+      "invalid_request"
     );
   }
 
-  if (typeof value === "string") {
-    const parsed = safeJsonParse<unknown>(value, null);
-    if (!Array.isArray(parsed)) {
-      throw new ValidationError(
-        "scraper_filter_title_keywords must be a JSON array of strings",
-        "invalid_request"
-      );
-    }
-
-    return JSON.stringify(
-      parsed
-        .filter((item): item is string => typeof item === "string")
-        .map((item) => item.trim())
-        .filter(Boolean)
-    );
-  }
-
-  throw new ValidationError(
-    "scraper_filter_title_keywords must be an array or JSON array string",
-    "invalid_request"
+  return JSON.stringify(
+    items
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean)
   );
 }
 
 function normalizeCoverLetterFocus(value: unknown): string {
   const allowed = ["skills", "experience", "cultural_fit", "all"] as const;
-
-  if (Array.isArray(value)) {
-    const valid = value.filter(
-      (item): item is "skills" | "experience" | "cultural_fit" =>
-        typeof item === "string" && item !== "all" && allowed.includes(item as (typeof allowed)[number])
+  const filterFocus = (items: unknown[]) =>
+    JSON.stringify(
+      items.filter(
+        (item): item is "skills" | "experience" | "cultural_fit" =>
+          typeof item === "string" && item !== "all" && allowed.includes(item as (typeof allowed)[number])
+      )
     );
-    return JSON.stringify(valid);
-  }
 
+  if (Array.isArray(value)) return filterFocus(value);
   if (typeof value !== "string") {
     throw new ValidationError(
       "cover_letter_focus must be a string or JSON array string",
@@ -197,18 +253,8 @@ function normalizeCoverLetterFocus(value: unknown): string {
 
   const trimmed = value.trim();
   const parsed = safeJsonParse<unknown>(trimmed, null);
-
-  if (Array.isArray(parsed)) {
-    const valid = parsed.filter(
-      (item): item is "skills" | "experience" | "cultural_fit" =>
-        typeof item === "string" && item !== "all" && allowed.includes(item as (typeof allowed)[number])
-    );
-    return JSON.stringify(valid);
-  }
-
-  if (allowed.includes(trimmed as (typeof allowed)[number])) {
-    return trimmed;
-  }
+  if (Array.isArray(parsed)) return filterFocus(parsed);
+  if (allowed.includes(trimmed as (typeof allowed)[number])) return trimmed;
 
   throw new ValidationError(
     "cover_letter_focus must be one of: skills, experience, cultural_fit, all",
@@ -216,94 +262,25 @@ function normalizeCoverLetterFocus(value: unknown): string {
   );
 }
 
-function parseSettingValue(
-  key: SettingKey,
-  value: unknown
-): string {
-  switch (key) {
-    case "matcher_batch_size":
-      return parseNumberInRange(key, value, 1, 10);
-    case "matcher_max_retries":
-      return parseNumberInRange(key, value, 1, 10);
-    case "matcher_concurrency_limit":
-      return parseNumberInRange(key, value, 1, 10);
-    case "matcher_timeout_ms":
-      return parseNumberInRange(key, value, 5_000, 120_000);
-    case "matcher_backoff_base_delay":
-      return parseNumberInRange(key, value, 500, 10_000);
-    case "matcher_backoff_max_delay":
-      return parseNumberInRange(key, value, 5_000, 120_000);
-    case "job_analysis_fallback_enabled":
-    case "matcher_fallback_enabled":
-    case "matcher_auto_match_after_scrape":
-    case "notifications_enabled":
-      return parseBooleanValue(value);
-    case "scraper_keep_device_awake":
-      return parseBooleanValue(value);
-    case "notifications_match_score_threshold":
-      return parseNumberInRange(key, value, 0, 100);
-    case "scheduler_cron": {
-      const cronExpr = String(value ?? "").trim();
-      if (!cron.validate(cronExpr)) {
-        throw new ValidationError("Invalid cron expression", "invalid_request");
-      }
-      return cronExpr;
+function parseSettingValue(key: SettingKey, value: unknown): string {
+  const range = NUMBER_SETTING_RANGES[key];
+  if (range) return parseNumberInRange(key, value, range[0], range[1]);
+  if (BOOLEAN_SETTING_KEYS.has(key)) return parseBooleanValue(value);
+  if (NON_EMPTY_SETTING_KEYS.has(key)) return ensureNonEmptyString(key, value);
+  if (REASONING_SETTING_KEYS.has(key)) return normalizeReasoningSetting(key, value);
+  if (TRIMMED_SETTING_KEYS.has(key)) return String(value ?? "").trim();
+  const allowedEnum = ENUM_SETTING_VALUES[key];
+  if (allowedEnum) return ensureEnum(key, value, allowedEnum);
+  if (key === "scheduler_cron") {
+    const cronExpr = String(value ?? "").trim();
+    if (!cron.validate(cronExpr)) {
+      throw new ValidationError("Invalid cron expression", "invalid_request");
     }
-    case "scheduler_enabled": {
-      const parsed = parseBooleanValue(value);
-      return parsed;
-    }
-    case "matcher_model":
-    case "job_analysis_model":
-    case "resume_parser_model":
-    case "ai_writing_model":
-      return ensureNonEmptyString(key, value);
-    case "job_analysis_fallback_reasoning_effort":
-    case "matcher_fallback_reasoning_effort":
-    case "matcher_reasoning_effort":
-    case "job_analysis_reasoning_effort":
-    case "resume_parser_reasoning_effort":
-    case "ai_writing_reasoning_effort":
-      return normalizeReasoningSetting(key, value);
-    case "scraper_filter_country":
-    case "scraper_filter_city":
-      return String(value ?? "");
-    case "scraper_max_parallel_scrapes": {
-      const setting = SCRAPER_SETTINGS.maxParallelScrapes;
-      return parseNumberInRange(key, value, setting.minimum, setting.maximum);
-    }
-    case "scraper_history_retention_days": {
-      const setting = SCRAPER_SETTINGS.historyRetentionDays;
-      return parseNumberInRange(key, value, setting.minimum, setting.maximum);
-    }
-    case "scraper_stale_job_archive_days": {
-      const setting = SCRAPER_SETTINGS.staleJobArchiveDays;
-      return parseNumberInRange(key, value, setting.minimum, setting.maximum);
-    }
-    case "scraper_filter_title_keywords":
-      return normalizeTitleKeywords(value);
-    case "referral_tone":
-    case "follow_up_tone":
-      return ensureEnum(key, value, ["professional", "casual", "friendly", "flexible"] as const);
-    case "referral_length":
-    case "follow_up_length":
-    case "cover_letter_length":
-      return ensureEnum(key, value, ["short", "medium", "long"] as const);
-    case "cover_letter_tone":
-      return ensureEnum(key, value, ["professional", "formal", "casual", "flexible"] as const);
-    case "cover_letter_focus":
-      return normalizeCoverLetterFocus(value);
-    case "matcher_provider_id":
-    case "job_analysis_provider_id":
-    case "resume_parser_provider_id":
-    case "ai_writing_provider_id":
-      return String(value ?? "").trim();
-    case "codex_cli_executable":
-    case "opencode_cli_executable":
-      return String(value ?? "").trim();
-    default:
-      return String(value ?? "");
+    return cronExpr;
   }
+  if (key === "scraper_filter_title_keywords") return normalizeTitleKeywords(value);
+  if (key === "cover_letter_focus") return normalizeCoverLetterFocus(value);
+  return String(value ?? "");
 }
 
 export function parseSettingsUpdateBody(body: unknown): ParsedSettingsUpdateResult {

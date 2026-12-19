@@ -73,10 +73,9 @@ export interface ResumeReview {
   education: ResumeSectionReview<ResumeEducationInput>;
 }
 
-const PROFILE_FIELDS: Array<{
-  key: keyof ResumeProfileDraft;
-  label: string;
-}> = [
+type FieldLabel<TValue> = { key: keyof TValue; label: string };
+
+const PROFILE_FIELDS: Array<FieldLabel<ResumeProfileDraft>> = [
   { key: "name", label: "Full name" },
   { key: "email", label: "Email" },
   { key: "phone", label: "Phone" },
@@ -87,28 +86,37 @@ const PROFILE_FIELDS: Array<{
   { key: "summary", label: "Professional summary" },
 ];
 
-function cleanText(value: string | null | undefined): string {
-  return value?.trim() ?? "";
-}
+const EXPERIENCE_FIELDS: Array<FieldLabel<ResumeExperienceInput>> = [
+  { key: "company", label: "Company" },
+  { key: "title", label: "Job title" },
+  { key: "location", label: "Location" },
+  { key: "startDate", label: "Start date" },
+  { key: "endDate", label: "End date" },
+  { key: "description", label: "Description" },
+  { key: "highlights", label: "Highlights" },
+];
 
-function identityPart(value: string | null | undefined): string {
-  return cleanText(value).toLocaleLowerCase("en-US").replace(/\s+/g, " ");
-}
+const EDUCATION_FIELDS: Array<FieldLabel<ResumeEducationInput>> = [
+  { key: "institution", label: "Institution" },
+  { key: "degree", label: "Degree" },
+  { key: "field", label: "Field" },
+  { key: "startDate", label: "Start date" },
+  { key: "endDate", label: "End date" },
+  { key: "gpa", label: "GPA" },
+  { key: "honors", label: "Honors" },
+];
 
 const MONTH_NUMBERS: Record<string, string> = {
-  jan: "01",
-  feb: "02",
-  mar: "03",
-  apr: "04",
-  may: "05",
-  jun: "06",
-  jul: "07",
-  aug: "08",
-  sep: "09",
-  oct: "10",
-  nov: "11",
-  dec: "12",
+  jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+  jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12",
 };
+
+const cleanText = (value: string | null | undefined): string => value?.trim() ?? "";
+const cleanNullable = (value: string | null | undefined): string | null => cleanText(value) || null;
+const identityPart = (value: string | null | undefined): string =>
+  cleanText(value).toLocaleLowerCase("en-US").replace(/\s+/g, " ");
+const valuesMatch = (left: string | null | undefined, right: string | null | undefined): boolean =>
+  cleanText(left) === cleanText(right);
 
 function dateIdentityPart(value: string | null | undefined): string {
   const normalized = identityPart(value).replace(/[,/]/g, " ");
@@ -133,10 +141,6 @@ function dateIdentityPart(value: string | null | undefined): string {
   return normalized;
 }
 
-function valuesMatch(left: string | null | undefined, right: string | null | undefined): boolean {
-  return cleanText(left) === cleanText(right);
-}
-
 function parseHighlights(value: string | null | undefined): string[] | null {
   if (!value) return null;
   try {
@@ -152,11 +156,84 @@ function parseHighlights(value: string | null | undefined): string[] | null {
 function changedFieldLabels<TValue extends object>(
   current: TValue,
   proposed: TValue,
-  fields: Array<{ key: keyof TValue; label: string }>
+  fields: Array<FieldLabel<TValue>>
 ): string[] {
   return fields
     .filter(({ key }) => JSON.stringify(current[key] ?? null) !== JSON.stringify(proposed[key] ?? null))
     .map(({ label }) => label);
+}
+
+function buildSectionReview<TCurrent extends { id: number }, TInput, TParsed>(
+  currentItems: TCurrent[],
+  extractedItems: TInput[],
+  options: {
+    keyForCurrent: (item: TCurrent) => string;
+    prepare: (item: TInput, currentByKey: Map<string, TCurrent>) => {
+      key: string;
+      current: TCurrent | undefined;
+      proposed: unknown;
+    } | null;
+    parse: (proposed: unknown) => { success: true; data: TParsed } | { success: false };
+    diff: (current: TCurrent, parsed: TParsed) => string[];
+  }
+): ResumeSectionReview<TParsed> {
+  const currentByKey = new Map<string, TCurrent>();
+  for (const item of currentItems) {
+    const key = options.keyForCurrent(item);
+    if (key && !currentByKey.has(key)) currentByKey.set(key, item);
+  }
+
+  const seen = new Set<string>();
+  const changes: ResumeReviewChange<TParsed>[] = [];
+  let unchangedCount = 0;
+  let duplicateCount = 0;
+  let invalidCount = 0;
+
+  for (const extracted of extractedItems) {
+    const prepared = options.prepare(extracted, currentByKey);
+    if (!prepared) {
+      invalidCount += 1;
+      continue;
+    }
+
+    const parsed = options.parse(prepared.proposed);
+    if (!parsed.success) {
+      invalidCount += 1;
+      continue;
+    }
+    if (seen.has(prepared.key)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seen.add(prepared.key);
+
+    if (!prepared.current) {
+      changes.push({
+        key: prepared.key,
+        kind: "add",
+        currentId: null,
+        value: parsed.data,
+        changedFields: [],
+      });
+      continue;
+    }
+
+    const changedFields = options.diff(prepared.current, parsed.data);
+    if (changedFields.length === 0) {
+      unchangedCount += 1;
+      continue;
+    }
+
+    changes.push({
+      key: prepared.key,
+      kind: "update",
+      currentId: prepared.current.id,
+      value: parsed.data,
+      changedFields,
+    });
+  }
+
+  return { changes, unchangedCount, duplicateCount, invalidCount };
 }
 
 function buildResumeProfileReview(
@@ -192,205 +269,77 @@ export function buildSkillsResumeReview(
   currentSkills: Skill[],
   extractedSkills: ResumeSkillInput[]
 ): ResumeSectionReview<ResumeSkillInput> {
-  const currentByKey = new Map<string, Skill>();
-  for (const skill of currentSkills) {
-    const key = identityPart(skill.name);
-    if (key && !currentByKey.has(key)) currentByKey.set(key, skill);
-  }
-
-  const seen = new Set<string>();
-  const changes: ResumeReviewChange<ResumeSkillInput>[] = [];
-  let unchangedCount = 0;
-  let duplicateCount = 0;
-  let invalidCount = 0;
-
-  for (const extracted of extractedSkills) {
-    const name = cleanText(extracted.name);
-    const key = identityPart(name);
-    if (!key) {
-      invalidCount += 1;
-      continue;
-    }
-
-    const current = currentByKey.get(key);
-    const extractedCategory = cleanText(extracted.category);
-    const proposed = {
-      name,
-      category: extractedCategory || current?.category || "other",
-    };
-    const parsed = resumeSkillApplyItemSchema.safeParse(proposed);
-    if (!parsed.success) {
-      invalidCount += 1;
-      continue;
-    }
-    if (seen.has(key)) {
-      duplicateCount += 1;
-      continue;
-    }
-    seen.add(key);
-    if (!current) {
-      changes.push({
+  return buildSectionReview(currentSkills, extractedSkills, {
+    keyForCurrent: (skill) => identityPart(skill.name),
+    prepare: (extracted, currentByKey) => {
+      const name = cleanText(extracted.name);
+      const key = identityPart(name);
+      if (!key) return null;
+      const current = currentByKey.get(key);
+      return {
         key,
-        kind: "add",
-        currentId: null,
-        value: parsed.data,
-        changedFields: [],
-      });
-      continue;
-    }
-
-    if (
-      valuesMatch(current.name, parsed.data.name)
-      && valuesMatch(current.category, parsed.data.category)
-    ) {
-      unchangedCount += 1;
-      continue;
-    }
-
-    changes.push({
-      key,
-      kind: "update",
-      currentId: current.id,
-      value: parsed.data,
-      changedFields: [
-        ...(!valuesMatch(current.name, parsed.data.name) ? ["Name"] : []),
-        ...(!valuesMatch(current.category, parsed.data.category) ? ["Category"] : []),
-      ],
-    });
-  }
-
-  return { changes, unchangedCount, duplicateCount, invalidCount };
+        current,
+        proposed: { name, category: cleanText(extracted.category) || current?.category || "other" },
+      };
+    },
+    parse: (proposed) => resumeSkillApplyItemSchema.safeParse(proposed),
+    diff: (current, parsed) => [
+      ...(!valuesMatch(current.name, parsed.name) ? ["Name"] : []),
+      ...(!valuesMatch(current.category, parsed.category) ? ["Category"] : []),
+    ],
+  });
 }
 
 export function buildExperienceResumeReview(
   currentExperience: Experience[],
   extractedExperience: ResumeExperienceInput[]
 ): ResumeSectionReview<ResumeExperienceInput> {
-  const currentByKey = new Map<string, Experience>();
-  for (const item of currentExperience) {
-    const key = [
-      identityPart(item.company),
-      identityPart(item.title),
-      dateIdentityPart(item.startDate),
-    ].join("|");
-    if (!currentByKey.has(key)) currentByKey.set(key, item);
-  }
+  const keyFor = (company: string, title: string, startDate: string) =>
+    [identityPart(company), identityPart(title), dateIdentityPart(startDate)].join("|");
 
-  const seen = new Set<string>();
-  const changes: ResumeReviewChange<ResumeExperienceInput>[] = [];
-  let unchangedCount = 0;
-  let duplicateCount = 0;
-  let invalidCount = 0;
+  return buildSectionReview(currentExperience, extractedExperience, {
+    keyForCurrent: (item) => keyFor(item.company, item.title, item.startDate),
+    prepare: (extracted, currentByKey) => {
+      const company = cleanText(extracted.company);
+      const title = cleanText(extracted.title);
+      const startDate = cleanText(extracted.startDate);
+      if (!company || !title || !startDate) return null;
 
-  for (const extracted of extractedExperience) {
-    const company = cleanText(extracted.company);
-    const title = cleanText(extracted.title);
-    const startDate = cleanText(extracted.startDate);
-    if (!company || !title || !startDate) {
-      invalidCount += 1;
-      continue;
-    }
-
-    const key = [
-      identityPart(company),
-      identityPart(title),
-      dateIdentityPart(startDate),
-    ].join("|");
-
-    const current = currentByKey.get(key);
-    const extractedHighlights = extracted.highlights
-      ?.map(cleanText)
-      .filter(Boolean) ?? [];
-    const extractedDescription =
-      cleanText(extracted.description) || extractedHighlights.join("\n");
-
-    if (!current) {
-      const parsed = resumeExperienceApplyItemSchema.safeParse({
-        company,
-        title,
-        location: cleanText(extracted.location) || null,
-        startDate,
-        endDate: cleanText(extracted.endDate) || null,
-        description: extractedDescription || null,
-        highlights: extractedHighlights.length > 0 ? extractedHighlights : null,
-      });
-      if (!parsed.success) {
-        invalidCount += 1;
-        continue;
-      }
-      if (seen.has(key)) {
-        duplicateCount += 1;
-        continue;
-      }
-      seen.add(key);
-      changes.push({
+      const key = keyFor(company, title, startDate);
+      const current = currentByKey.get(key);
+      const extractedHighlights = extracted.highlights?.map(cleanText).filter(Boolean) ?? [];
+      const extractedDescription = cleanText(extracted.description) || extractedHighlights.join("\n");
+      return {
         key,
-        kind: "add",
-        currentId: null,
-        value: parsed.data,
-        changedFields: [],
-      });
-      continue;
-    }
-
-    const currentValue: ResumeExperienceInput = {
-      company: current.company,
-      title: current.title,
-      location: current.location,
-      startDate: current.startDate,
-      endDate: current.endDate,
-      description: current.description,
-      highlights: parseHighlights(current.highlights),
-    };
-    const proposed: ResumeExperienceInput = {
-      company,
-      title,
-      location: cleanText(extracted.location) || current.location,
-      startDate,
-      endDate: cleanText(extracted.endDate) || null,
-      description: extractedDescription || current.description,
-      highlights: extractedHighlights.length > 0
-        ? extractedHighlights
-        : parseHighlights(current.highlights),
-    };
-    const parsed = resumeExperienceApplyItemSchema.safeParse(proposed);
-    if (!parsed.success) {
-      invalidCount += 1;
-      continue;
-    }
-    if (seen.has(key)) {
-      duplicateCount += 1;
-      continue;
-    }
-    seen.add(key);
-    const changedFields = changedFieldLabels(
-      currentValue,
-      parsed.data,
-      [
-        { key: "company", label: "Company" },
-        { key: "title", label: "Job title" },
-        { key: "location", label: "Location" },
-        { key: "startDate", label: "Start date" },
-        { key: "endDate", label: "End date" },
-        { key: "description", label: "Description" },
-        { key: "highlights", label: "Highlights" },
-      ]
-    );
-    if (changedFields.length === 0) {
-      unchangedCount += 1;
-      continue;
-    }
-
-    changes.push({
-      key,
-      kind: "update",
-      currentId: current.id,
-      value: parsed.data,
-      changedFields,
-    });
-  }
-
-  return { changes, unchangedCount, duplicateCount, invalidCount };
+        current,
+        proposed: {
+          company,
+          title,
+          location: cleanNullable(extracted.location) ?? (current ? current.location : null),
+          startDate,
+          endDate: cleanNullable(extracted.endDate),
+          description: extractedDescription || (current ? current.description : null),
+          highlights: extractedHighlights.length > 0
+            ? extractedHighlights
+            : parseHighlights(current?.highlights),
+        },
+      };
+    },
+    parse: (proposed) => resumeExperienceApplyItemSchema.safeParse(proposed),
+    diff: (current, parsed) => changedFieldLabels(
+      {
+        company: current.company,
+        title: current.title,
+        location: current.location,
+        startDate: current.startDate,
+        endDate: current.endDate,
+        description: current.description,
+        highlights: parseHighlights(current.highlights),
+      },
+      parsed,
+      EXPERIENCE_FIELDS
+    ),
+  });
 }
 
 export function buildEducationResumeReview(
@@ -407,114 +356,45 @@ export function buildEducationResumeReview(
   }>,
   extractedEducation: ResumeEducationInput[]
 ): ResumeSectionReview<ResumeEducationInput> {
-  const currentByKey = new Map<string, (typeof currentEducation)[number]>();
-  for (const item of currentEducation) {
-    const key = [item.institution, item.degree].map(identityPart).join("|");
-    if (!currentByKey.has(key)) currentByKey.set(key, item);
-  }
+  const keyFor = (institution: string, degree: string) =>
+    [institution, degree].map(identityPart).join("|");
+  const normalizeCurrent = (current: (typeof currentEducation)[number]): ResumeEducationInput => ({
+    institution: current.institution,
+    degree: current.degree,
+    field: cleanNullable(current.field),
+    startDate: cleanNullable(current.startDate),
+    endDate: cleanNullable(current.endDate),
+    gpa: cleanNullable(current.gpa),
+    honors: cleanNullable(current.honors),
+  });
 
-  const seen = new Set<string>();
-  const changes: ResumeReviewChange<ResumeEducationInput>[] = [];
-  let unchangedCount = 0;
-  let duplicateCount = 0;
-  let invalidCount = 0;
+  return buildSectionReview(currentEducation, extractedEducation, {
+    keyForCurrent: (item) => keyFor(item.institution, item.degree),
+    prepare: (extracted, currentByKey) => {
+      const institution = cleanText(extracted.institution);
+      const degree = cleanText(extracted.degree);
+      if (!institution || !degree) return null;
 
-  for (const extracted of extractedEducation) {
-    const institution = cleanText(extracted.institution);
-    const degree = cleanText(extracted.degree);
-    if (!institution || !degree) {
-      invalidCount += 1;
-      continue;
-    }
-
-    const key = [institution, degree].map(identityPart).join("|");
-
-    const current = currentByKey.get(key);
-    if (!current) {
-      const parsed = resumeEducationApplyItemSchema.safeParse({
-        institution,
-        degree,
-        field: cleanText(extracted.field) || null,
-        startDate: cleanText(extracted.startDate) || null,
-        endDate: cleanText(extracted.endDate) || null,
-        gpa: cleanText(extracted.gpa) || null,
-        honors: cleanText(extracted.honors) || null,
-      });
-      if (!parsed.success) {
-        invalidCount += 1;
-        continue;
-      }
-      if (seen.has(key)) {
-        duplicateCount += 1;
-        continue;
-      }
-      seen.add(key);
-      changes.push({
+      const key = keyFor(institution, degree);
+      const current = currentByKey.get(key);
+      const fallback = current ? normalizeCurrent(current) : null;
+      return {
         key,
-        kind: "add",
-        currentId: null,
-        value: parsed.data,
-        changedFields: [],
-      });
-      continue;
-    }
-
-    const currentValue: ResumeEducationInput = {
-      institution: current.institution,
-      degree: current.degree,
-      field: cleanText(current.field) || null,
-      startDate: cleanText(current.startDate) || null,
-      endDate: cleanText(current.endDate) || null,
-      gpa: cleanText(current.gpa) || null,
-      honors: cleanText(current.honors) || null,
-    };
-    const proposed: ResumeEducationInput = {
-      institution,
-      degree,
-      field: cleanText(extracted.field) || currentValue.field,
-      startDate: cleanText(extracted.startDate) || currentValue.startDate,
-      endDate: cleanText(extracted.endDate) || currentValue.endDate,
-      gpa: cleanText(extracted.gpa) || currentValue.gpa,
-      honors: cleanText(extracted.honors) || currentValue.honors,
-    };
-    const parsed = resumeEducationApplyItemSchema.safeParse(proposed);
-    if (!parsed.success) {
-      invalidCount += 1;
-      continue;
-    }
-    if (seen.has(key)) {
-      duplicateCount += 1;
-      continue;
-    }
-    seen.add(key);
-    const changedFields = changedFieldLabels(
-      currentValue,
-      parsed.data,
-      [
-        { key: "institution", label: "Institution" },
-        { key: "degree", label: "Degree" },
-        { key: "field", label: "Field" },
-        { key: "startDate", label: "Start date" },
-        { key: "endDate", label: "End date" },
-        { key: "gpa", label: "GPA" },
-        { key: "honors", label: "Honors" },
-      ]
-    );
-    if (changedFields.length === 0) {
-      unchangedCount += 1;
-      continue;
-    }
-
-    changes.push({
-      key,
-      kind: "update",
-      currentId: current.id,
-      value: parsed.data,
-      changedFields,
-    });
-  }
-
-  return { changes, unchangedCount, duplicateCount, invalidCount };
+        current,
+        proposed: {
+          institution,
+          degree,
+          field: cleanNullable(extracted.field) ?? fallback?.field ?? null,
+          startDate: cleanNullable(extracted.startDate) ?? fallback?.startDate ?? null,
+          endDate: cleanNullable(extracted.endDate) ?? fallback?.endDate ?? null,
+          gpa: cleanNullable(extracted.gpa) ?? fallback?.gpa ?? null,
+          honors: cleanNullable(extracted.honors) ?? fallback?.honors ?? null,
+        },
+      };
+    },
+    parse: (proposed) => resumeEducationApplyItemSchema.safeParse(proposed),
+    diff: (current, parsed) => changedFieldLabels(normalizeCurrent(current), parsed, EDUCATION_FIELDS),
+  });
 }
 
 export function buildResumeReview(
