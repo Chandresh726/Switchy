@@ -15,15 +15,24 @@ export function repairPlaceholderJobLocations(database: BetterSQLite3Database<ty
   const columns = client.pragma("table_info(jobs)") as Array<{ name: string }>;
   if (!columns.some((column) => column.name === "source_locations")) return 0;
   return database.transaction((tx) => {
-    const candidates = tx.select({ id: jobs.id, location: jobs.location, locations: jobs.sourceLocations })
-      .from(jobs).where(isNotNull(jobs.sourceLocations)).all();
+    const candidates = tx.select({
+      id: jobs.id,
+      title: jobs.title,
+      description: jobs.description,
+      location: jobs.location,
+      sourceLocations: jobs.sourceLocations,
+      locationType: jobs.locationType,
+      seniorityLevel: jobs.seniorityLevel,
+      department: jobs.department,
+      employmentType: jobs.employmentType,
+      salary: jobs.salary,
+    }).from(jobs).where(isNotNull(jobs.sourceLocations)).all();
     let repaired = 0;
     for (const job of candidates) {
       if (job.location?.trim() && !isLocationCountLabel(job.location)) continue;
-      const location = formatJobLocation(job.location, job.locations);
+      const location = formatJobLocation(job.location, job.sourceLocations);
       if (!location || location === job.location || isLocationCountLabel(location)) continue;
-      const record = tx.select().from(jobs).where(eq(jobs.id, job.id)).get()!;
-      const aiFingerprint = buildJobFingerprintFromRecord({ ...record, location });
+      const aiFingerprint = buildJobFingerprintFromRecord({ ...job, location });
       repaired += tx.update(jobs).set({ location, aiFingerprint }).where(eq(jobs.id, job.id)).run().changes;
     }
     return repaired;

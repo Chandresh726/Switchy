@@ -1,50 +1,85 @@
-import { rmSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/state/paths", async () => {
-  const { mkdirSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const { tmpdir } = await import("node:os");
-  const directory = join(tmpdir(), `switchy-encryption-${process.pid}`);
-  return {
-    ensureStateDir: () => mkdirSync(directory, { recursive: true, mode: 0o700 }),
-    getEncryptionSecretPath: () => join(directory, "encryption.secret"),
-  };
-});
+describe("local secret encryption", () => {
+  let tempRoot: string;
 
-import {
-  decryptApiKey,
-  decryptSecret,
-  encryptApiKey,
-  encryptSecret,
-} from "@/lib/encryption";
-
-const stateDirectory = join(tmpdir(), `switchy-encryption-${process.pid}`);
-
-afterAll(() => {
-  rmSync(stateDirectory, { recursive: true, force: true });
-});
-
-describe("authenticated local encryption", () => {
-  it("keeps API-key and generalized secret ciphertext mutually compatible", () => {
-    const apiKeyCiphertext = encryptApiKey("api-key-secret");
-    const headerCiphertext = encryptSecret(JSON.stringify({ Authorization: "header-secret" }));
-
-    expect(apiKeyCiphertext).not.toContain("api-key-secret");
-    expect(headerCiphertext).not.toContain("header-secret");
-    expect(decryptSecret(apiKeyCiphertext)).toBe("api-key-secret");
-    expect(decryptApiKey(headerCiphertext)).toBe(JSON.stringify({
-      Authorization: "header-secret",
-    }));
+  beforeEach(() => {
+    vi.resetModules();
+    tempRoot = mkdtempSync(path.join(os.tmpdir(), "switchy-encryption-"));
+    vi.stubEnv("SWITCHY_HOME", tempRoot);
+    vi.stubEnv("NODE_ENV", "development");
   });
 
-  it("rejects tampered authenticated ciphertext", () => {
-    const ciphertext = encryptSecret("sensitive-value");
-    const tampered = `${ciphertext.slice(0, -1)}${ciphertext.endsWith("A") ? "B" : "A"}`;
+  afterEach(() => {
+    vi.doUnmock("crypto");
+    vi.unstubAllEnvs();
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
 
-    expect(() => decryptSecret(tampered)).toThrow();
+  it("preserves ciphertext format and API interoperability across cold loads while rejecting tampered data", async () => {
+    const first = await import("@/lib/encryption");
+    const apiKey = "sk-test-secret-123";
+    const genericSecret = "oauth-refresh-token-456";
+
+    const apiKeyCiphertext = first.encryptApiKey(apiKey);
+    const secretCiphertext = first.encryptSecret(genericSecret);
+
+    expect(apiKeyCiphertext.split(":")).toHaveLength(4);
+    expect(apiKeyCiphertext).not.toContain(apiKey);
+    expect(secretCiphertext.split(":")).toHaveLength(4);
+    expect(secretCiphertext).not.toContain(genericSecret);
+
+    expect(first.decryptApiKey(apiKeyCiphertext)).toBe(apiKey);
+    expect(first.decryptSecret(apiKeyCiphertext)).toBe(apiKey);
+    expect(first.decryptSecret(secretCiphertext)).toBe(genericSecret);
+    expect(first.decryptApiKey(secretCiphertext)).toBe(genericSecret);
+
+    // Verify a cold process with the same encryption.secret decrypts existing ciphertexts.
+    vi.resetModules();
+    const second = await import("@/lib/encryption");
+    expect(second.decryptApiKey(apiKeyCiphertext)).toBe(apiKey);
+    expect(second.decryptSecret(secretCiphertext)).toBe(genericSecret);
+
+    const parts = apiKeyCiphertext.split(":");
+    const tampered = [parts[0], parts[1], parts[2], Buffer.from("tampered").toString("base64")].join(":");
+    expect(() => second.decryptApiKey(tampered)).toThrow("Failed to decrypt API key");
+    expect(second.decryptApiKey(apiKeyCiphertext)).toBe(apiKey);
+  });
+
+  it("reuses cached derived keys and evicts oldest entries past the 128-key bound", async () => {
+    const actualCrypto = await vi.importActual<typeof import("crypto")>("crypto");
+    const scryptSpy = vi.fn((secret: string | Buffer, salt: string | Buffer, keylen: number) =>
+      actualCrypto.createHash("sha256").update(String(secret)).update(salt).digest().subarray(0, keylen)
+    );
+    vi.doMock("crypto", () => ({
+      ...actualCrypto,
+      scryptSync: scryptSpy,
+    }));
+
+    const encryption = await import("@/lib/encryption");
+    const oldest = encryption.encryptSecret("secret-0");
+    expect(scryptSpy).toHaveBeenCalledTimes(1);
+
+    // Repeated decrypts reuse the cached derived key without invoking scryptSync again.
+    expect(encryption.decryptSecret(oldest)).toBe("secret-0");
+    expect(encryption.decryptSecret(oldest)).toBe("secret-0");
+    expect(scryptSpy).toHaveBeenCalledTimes(1);
+
+    // Filling 128 newer unique salts evicts the oldest entry.
+    let newest = oldest;
+    for (let i = 1; i <= 128; i += 1) {
+      newest = encryption.encryptSecret(`secret-${i}`);
+    }
+    expect(scryptSpy).toHaveBeenCalledTimes(129);
+
+    expect(encryption.decryptSecret(newest)).toBe("secret-128");
+    expect(scryptSpy).toHaveBeenCalledTimes(129);
+
+    expect(encryption.decryptSecret(oldest)).toBe("secret-0");
+    expect(scryptSpy).toHaveBeenCalledTimes(130);
   });
 });
