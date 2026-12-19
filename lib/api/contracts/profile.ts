@@ -170,7 +170,6 @@ export const profileResponseSchema = z.union([
   z.null(),
 ]);
 export const skillsResponseSchema = z.array(skillSchema);
-export const experienceResponseSchema = z.array(experienceSchema);
 export const educationResponseSchema = z.array(educationSchema);
 export const resumeUploadResponseSchema = z.object({
   parsedData: ResumeDataSchema.nullable(),

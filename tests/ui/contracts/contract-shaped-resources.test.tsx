@@ -21,12 +21,9 @@ import { APIClientError } from "@/lib/api/errors";
 
 const mocks = vi.hoisted(() => ({
   getCompanies: vi.fn(),
-  getEducation: vi.fn(),
-  getExperience: vi.fn(),
   getPeople: vi.fn(),
   getPeopleImportSessions: vi.fn(),
   getProfile: vi.fn(),
-  getSkills: vi.fn(),
   getUnmatchedCompanies: vi.fn(),
 }));
 
@@ -62,10 +59,7 @@ vi.mock("@/lib/api/clients/profile", () => ({
   deleteResume: vi.fn(),
   deleteSkill: vi.fn(),
   downloadResume: vi.fn(),
-  getEducation: mocks.getEducation,
-  getExperience: mocks.getExperience,
   getProfile: mocks.getProfile,
-  getSkills: mocks.getSkills,
   saveProfile: vi.fn(),
   updateEducation: vi.fn(),
   updateExperience: vi.fn(),
@@ -225,9 +219,6 @@ describe("contract-shaped frontend resources", () => {
       hasMore: false,
     }));
     mocks.getProfile.mockResolvedValue(profile);
-    mocks.getSkills.mockResolvedValue(profile?.skills ?? []);
-    mocks.getExperience.mockResolvedValue(profile?.experience ?? []);
-    mocks.getEducation.mockResolvedValue(profile?.education ?? []);
   });
 
   it("rejects non-ISO timestamps in company and people responses", () => {

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Briefcase,
   Building2,
@@ -12,7 +12,6 @@ import {
   Pencil,
   Plus,
   Save,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -29,7 +28,6 @@ import {
   applyResumeSection,
   createExperience,
   deleteExperience,
-  getExperience,
   updateExperience,
 } from "@/lib/api/clients/profile";
 import type { Experience } from "@/lib/api/contracts/profile";
@@ -41,7 +39,7 @@ import type {
 import { cacheOwnership, queryKeys } from "@/lib/query-keys";
 
 import { ProfileSectionState } from "./profile-section-state";
-import { ResumeReviewActions } from "./resume-review-actions";
+import { ResumeReviewActions, ResumeReviewBanner } from "./resume-review-actions";
 import { useResumeSectionReview } from "./use-resume-section-review";
 
 interface ExperienceFormData {
@@ -55,6 +53,7 @@ interface ExperienceFormData {
 
 interface ExperienceListProps {
   profileId: number | null;
+  items: Experience[];
   resumeReview?: {
     key: number;
     review: ResumeSectionReview<ResumeExperienceInput>;
@@ -202,6 +201,7 @@ function ExperienceForm({
 
 export function ExperienceList({
   profileId,
+  items: experiences,
   resumeReview,
   onReviewResolved,
 }: ExperienceListProps) {
@@ -209,21 +209,6 @@ export function ExperienceList({
   const [isAdding, setIsAdding] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [formData, setFormData] = useState<ExperienceFormData>(EMPTY_FORM);
-
-  const {
-    data: experiences = [],
-    error,
-    isError,
-    isLoading,
-    refetch,
-  } = useQuery<Experience[]>({
-    queryKey: queryKeys.profile.experience(profileId),
-    queryFn: async () => {
-      if (!profileId) return [];
-      return getExperience(profileId);
-    },
-    enabled: !!profileId,
-  });
 
   const addMutation = useMutation({
     mutationFn: async (experienceData: ExperienceFormData) => {
@@ -315,8 +300,8 @@ export function ExperienceList({
 
   return (
     <ProfileSectionState
-      profileId={profileId} isLoading={isLoading} isError={isError} error={error}
-      onRetry={() => void refetch()} missingMessage="Save your basic information first to add work experience." errorMessage="Work experience could not be loaded."
+      profileId={profileId}
+      missingMessage="Save your basic information first to add work experience."
     >
       <Card className="border-border bg-card">
         <CardHeader>
@@ -336,51 +321,41 @@ export function ExperienceList({
         </CardHeader>
         <Separator />
         <CardContent className="space-y-4">
-          {pendingChanges.length > 0 ? (
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                <span className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
-                  Resume changes to review
-                </span>
-              </div>
-              <div className="mt-3 space-y-2">
-                {pendingChanges.map((change) => (
-                  <div
-                    key={change.key}
-                    className="flex items-center justify-between rounded border border-emerald-500/30 bg-emerald-500/15 p-2"
-                  >
-                    <div className="flex items-center gap-2 text-sm">
-                      <Badge variant="outline">
-                        {change.kind === "add" ? "New" : "Update"}
-                      </Badge>
-                      <div>
-                        <span className="font-medium text-emerald-700 dark:text-emerald-300">
-                          {change.value.title}
-                        </span>
-                        <span className="text-emerald-600 dark:text-emerald-400">
-                          {" "}at {change.value.company}
-                        </span>
-                        {change.changedFields.length > 0 ? (
-                          <p className="text-xs text-emerald-600/80 dark:text-emerald-400/90">
-                            Changes: {change.changedFields.join(", ")}
-                          </p>
-                        ) : null}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label={`Ignore ${change.value.title} at ${change.value.company}`}
-                      onClick={() => removePendingChange(change.key)}
-                      className="rounded p-1 text-emerald-600 hover:bg-emerald-500/20 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
+          <ResumeReviewBanner count={pendingChanges.length} className="space-y-2">
+            {pendingChanges.map((change) => (
+              <div
+                key={change.key}
+                className="flex items-center justify-between rounded border border-emerald-500/30 bg-emerald-500/15 p-2"
+              >
+                <div className="flex items-center gap-2 text-sm">
+                  <Badge variant="outline">
+                    {change.kind === "add" ? "New" : "Update"}
+                  </Badge>
+                  <div>
+                    <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                      {change.value.title}
+                    </span>
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      {" "}at {change.value.company}
+                    </span>
+                    {change.changedFields.length > 0 ? (
+                      <p className="text-xs text-emerald-600/80 dark:text-emerald-400/90">
+                        Changes: {change.changedFields.join(", ")}
+                      </p>
+                    ) : null}
                   </div>
-                ))}
+                </div>
+                <button
+                  type="button"
+                  aria-label={`Ignore ${change.value.title} at ${change.value.company}`}
+                  onClick={() => removePendingChange(change.key)}
+                  className="rounded p-1 text-emerald-600 hover:bg-emerald-500/20 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-            </div>
-          ) : null}
+            ))}
+          </ResumeReviewBanner>
 
           {editingId ? (
             <ExperienceForm

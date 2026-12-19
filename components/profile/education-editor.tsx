@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Calendar,
   GraduationCap,
@@ -10,7 +10,6 @@ import {
   Pencil,
   Plus,
   Save,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -26,7 +25,6 @@ import {
   applyResumeSection,
   createEducation,
   deleteEducation,
-  getEducation,
   updateEducation,
 } from "@/lib/api/clients/profile";
 import type { Education } from "@/lib/api/contracts/profile";
@@ -38,7 +36,7 @@ import type {
 import { cacheOwnership, queryKeys } from "@/lib/query-keys";
 
 import { ProfileSectionState } from "./profile-section-state";
-import { ResumeReviewActions } from "./resume-review-actions";
+import { ResumeReviewActions, ResumeReviewBanner } from "./resume-review-actions";
 import { useResumeSectionReview } from "./use-resume-section-review";
 
 interface EducationFormData {
@@ -53,6 +51,7 @@ interface EducationFormData {
 
 interface EducationEditorProps {
   profileId: number | null;
+  items: Education[];
   resumeReview?: {
     key: number;
     review: ResumeSectionReview<ResumeEducationInput>;
@@ -212,6 +211,7 @@ function EducationForm({
 
 export function EducationEditor({
   profileId,
+  items: educationList,
   resumeReview,
   onReviewResolved,
 }: EducationEditorProps) {
@@ -219,21 +219,6 @@ export function EducationEditor({
   const [isAdding, setIsAdding] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [formData, setFormData] = useState<EducationFormData>(EMPTY_FORM);
-
-  const {
-    data: educationList = [],
-    error,
-    isError,
-    isLoading,
-    refetch,
-  } = useQuery({
-    queryKey: queryKeys.profile.education(profileId),
-    queryFn: async () => {
-      if (!profileId) return [];
-      return getEducation(profileId);
-    },
-    enabled: !!profileId,
-  });
 
   const addMutation = useMutation({
     mutationFn: async (educationData: EducationFormData) => {
@@ -332,8 +317,8 @@ export function EducationEditor({
 
   return (
     <ProfileSectionState
-      profileId={profileId} isLoading={isLoading} isError={isError} error={error}
-      onRetry={() => void refetch()} missingMessage="Save your basic information first to add education." errorMessage="Education could not be loaded."
+      profileId={profileId}
+      missingMessage="Save your basic information first to add education."
     >
       <Card className="border-border bg-card">
         <CardHeader>
@@ -351,56 +336,46 @@ export function EducationEditor({
         </CardHeader>
         <Separator />
         <CardContent className="space-y-4">
-          {pendingChanges.length > 0 ? (
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                <span className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
-                  Resume changes to review
-                </span>
-              </div>
-              <div className="mt-3 space-y-2">
-                {pendingChanges.map((change) => (
-                  <div
-                    key={change.key}
-                    className="flex items-center justify-between rounded border border-emerald-500/30 bg-emerald-500/15 p-2"
-                  >
-                    <div className="flex items-center gap-2 text-sm">
-                      <Badge variant="outline">
-                        {change.kind === "add" ? "New" : "Update"}
-                      </Badge>
-                      <div>
-                        <span className="font-medium text-emerald-700 dark:text-emerald-300">
-                          {change.value.degree}
-                        </span>
-                        {change.value.field ? (
-                          <span className="text-emerald-600 dark:text-emerald-400">
-                            {" "}in {change.value.field}
-                          </span>
-                        ) : null}
-                        <span className="text-emerald-600 dark:text-emerald-400">
-                          {" "}at {change.value.institution}
-                        </span>
-                        {change.changedFields.length > 0 ? (
-                          <p className="text-xs text-emerald-600/80 dark:text-emerald-400/90">
-                            Changes: {change.changedFields.join(", ")}
-                          </p>
-                        ) : null}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label={`Ignore ${change.value.degree} at ${change.value.institution}`}
-                      onClick={() => removePendingChange(change.key)}
-                      className="rounded p-1 text-emerald-600 hover:bg-emerald-500/20 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
+          <ResumeReviewBanner count={pendingChanges.length} className="space-y-2">
+            {pendingChanges.map((change) => (
+              <div
+                key={change.key}
+                className="flex items-center justify-between rounded border border-emerald-500/30 bg-emerald-500/15 p-2"
+              >
+                <div className="flex items-center gap-2 text-sm">
+                  <Badge variant="outline">
+                    {change.kind === "add" ? "New" : "Update"}
+                  </Badge>
+                  <div>
+                    <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                      {change.value.degree}
+                    </span>
+                    {change.value.field ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {" "}in {change.value.field}
+                      </span>
+                    ) : null}
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      {" "}at {change.value.institution}
+                    </span>
+                    {change.changedFields.length > 0 ? (
+                      <p className="text-xs text-emerald-600/80 dark:text-emerald-400/90">
+                        Changes: {change.changedFields.join(", ")}
+                      </p>
+                    ) : null}
                   </div>
-                ))}
+                </div>
+                <button
+                  type="button"
+                  aria-label={`Ignore ${change.value.degree} at ${change.value.institution}`}
+                  onClick={() => removePendingChange(change.key)}
+                  className="rounded p-1 text-emerald-600 hover:bg-emerald-500/20 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-            </div>
-          ) : null}
+            ))}
+          </ResumeReviewBanner>
 
           {editingId ? (
             <EducationForm

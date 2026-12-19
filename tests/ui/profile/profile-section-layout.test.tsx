@@ -1,14 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ExperienceList } from "@/components/profile/experience-list";
 import { SkillsEditor } from "@/components/profile/skills-editor";
-
-const mocks = vi.hoisted(() => ({
-  getExperience: vi.fn().mockResolvedValue([]),
-  getSkills: vi.fn().mockResolvedValue([]),
-}));
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 vi.mock("@/lib/api/clients/profile", () => ({
   applyResumeSection: vi.fn(),
@@ -16,23 +11,8 @@ vi.mock("@/lib/api/clients/profile", () => ({
   createSkill: vi.fn(),
   deleteExperience: vi.fn(),
   deleteSkill: vi.fn(),
-  getExperience: mocks.getExperience,
-  getSkills: mocks.getSkills,
   updateExperience: vi.fn(),
 }));
-
-function renderWithClient(ui: React.ReactNode) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false },
-    },
-  });
-
-  return render(
-    <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>
-  );
-}
 
 function expectReviewActionsInHeader() {
   const saveButton = screen.getByRole("button", { name: "Save Changes" });
@@ -45,7 +25,7 @@ function expectReviewActionsInHeader() {
 
 describe("profile section action layout", () => {
   it("places add and cancel actions in the experience form header", async () => {
-    renderWithClient(<ExperienceList profileId={1} />);
+    renderWithQueryClient(<ExperienceList profileId={1} items={[]} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Add Work Experience" }));
 
@@ -59,9 +39,10 @@ describe("profile section action layout", () => {
   });
 
   it("shows work experience review actions in the card header", async () => {
-    renderWithClient(
+    renderWithQueryClient(
       <ExperienceList
         profileId={1}
+        items={[]}
         resumeReview={{
           key: 1,
           review: {
@@ -89,9 +70,10 @@ describe("profile section action layout", () => {
   });
 
   it("shows skills review actions in the card header", async () => {
-    renderWithClient(
+    renderWithQueryClient(
       <SkillsEditor
         profileId={1}
+        items={[]}
         resumeReview={{
           key: 1,
           review: {
