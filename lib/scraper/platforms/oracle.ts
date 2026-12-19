@@ -3,6 +3,7 @@ import {
   processDescription,
 } from "@/lib/jobs/description-processor";
 import type { IHttpClient } from "@/lib/scraper/infrastructure/http-client";
+import { HttpError } from "@/lib/scraper/infrastructure/http-error";
 import {
   parseEmploymentType,
   type SeniorityLevel,
@@ -15,10 +16,10 @@ import type {
   ScrapeOptions,
   ScraperResult,
 } from "../core/types";
-import { sourceCountryHint } from "./shared/source-fields";
+import { throwIfRateLimitedOrChallengedResponse } from "./shared/detail-hydrator";
+import { parseSourceDate, sourceCountryHint } from "./shared/source-fields";
 import {
   extractOracleDescription,
-  parseOracleDate,
   type OracleListingRecord,
 } from "./shared/oracle-api";
 import type { ListingQueryOptimizer } from "./shared/query-optimizer";
@@ -199,7 +200,23 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
     const response = await this.fetchResponse(source.toString(), {
       headers: this.htmlRequestHeaders(),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      const targetUrl = response.url || source.toString();
+      throwIfRateLimitedOrChallengedResponse(
+        response,
+        targetUrl,
+        "Oracle board discovery request was rate limited"
+      );
+      if (response.status === 408 || response.status === 425 || response.status >= 500) {
+        throw new HttpError(
+          response.status,
+          `Failed to discover Oracle board configuration: HTTP ${response.status}`,
+          targetUrl,
+          response.headers
+        );
+      }
+      return null;
+    }
     const html = await response.text();
     const siteNumber =
       tokenSiteNumber ||
@@ -318,7 +335,7 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
         undefined,
       jobType: listing.JobType ?? undefined,
       workplaceType: listing.WorkplaceType ?? undefined,
-      postedDate: parseOracleDate(listing.PostedDate),
+      postedDate: parseSourceDate(listing.PostedDate),
       seniority: this.mapSeniority(listing.Title),
     };
   }

@@ -21,15 +21,17 @@ import type {
   ScraperResult,
 } from "../core/types";
 import {
-  hydrateDetailsInBatches,
+  hydrateJobsInBatches,
   isDeferrableHttpError,
   throwIfRateLimitedOrChallengedResponse,
+  type HydratedJob,
 } from "./shared/detail-hydrator";
 import {
   isDetailFailuresTolerable,
   resolveListingCompleteness,
 } from "./shared/completeness";
 import { selectListingsForHydration } from "./shared/listing-selection";
+import { parseSourceDate } from "./shared/source-fields";
 
 const NullableStringSchema = z.string().nullable().optional();
 
@@ -140,11 +142,6 @@ interface PhenomListing extends Omit<PhenomListingPayload, "jobUrl"> {
   jobUrl: string;
 }
 
-interface PhenomHydratedJob {
-  job: ScrapedJob;
-  failed: boolean;
-}
-
 export type PhenomConfig = ApiScraperConfig & {
   maxListingPages: number;
   detailBatchSize: number;
@@ -182,6 +179,9 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
       const searchUrl = this.createSearchUrl(source);
       const first = await this.fetchPage(searchUrl.toString(), 0);
       if (!first.ok) {
+        if (first.response) {
+          return this.failureForResponse(first.response, "Failed to fetch Phenom jobs.");
+        }
         if (first.status) {
           return this.failureForHttpStatus(first.status, "Failed to fetch Phenom jobs.");
         }
@@ -199,24 +199,16 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
       for (const listing of first.listings) listings.set(listing.reqId, listing);
       const failedOffsets: number[] = [];
 
-      const pageResults = await Promise.all(
-        Array.from({ length: Math.max(0, pageCount - 1) }, async (_value, index) => {
-          const page = index + 1;
-          const offset = page * pageSize;
-          const pageUrl = new URL(searchUrl);
-          pageUrl.searchParams.set("from", String(offset));
-          pageUrl.searchParams.set("s", "1");
-          return {
-            offset,
-            result: await this.fetchPage(
-              pageUrl.toString(),
-              offset,
-              first.sessionCookie
-            ),
-          };
-        })
-      );
-      for (const { offset, result } of pageResults) {
+      for (let page = 1; page < pageCount; page++) {
+        const offset = page * pageSize;
+        const pageUrl = new URL(searchUrl);
+        pageUrl.searchParams.set("from", String(offset));
+        pageUrl.searchParams.set("s", "1");
+        const result = await this.fetchPage(
+          pageUrl.toString(),
+          offset,
+          first.sessionCookie
+        );
         if (!result.ok) {
           failedOffsets.push(offset);
           continue;
@@ -264,21 +256,12 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
         }),
         getExternalId: (listing) => this.externalId(refNum, listing.reqId),
       });
-      const hydrated = await hydrateDetailsInBatches<
-        PhenomListing,
-        PhenomHydratedJob
-      >({
+      const { jobs, detailFailures, issues } = await hydrateJobsInBatches({
         items: selection.listings,
         initialBatchSize: this.config.detailBatchSize,
         initialDelayMs: this.config.detailDelayMs,
         fetcher: (listing) => this.fetchDetail(refNum, listing, first.sessionCookie),
       });
-      let detailFailures = hydrated.failures;
-      const jobs = hydrated.results.map((result) => {
-        if (result.failed) detailFailures++;
-        return result.job;
-      });
-      const issues = [...hydrated.issues];
       if (!listingComplete) {
         issues.push(
           createScraperError(
@@ -327,7 +310,7 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
         invalidListings: number;
         sessionCookie?: string;
       }
-    | { ok: false; status?: number; error?: unknown }
+    | { ok: false; status?: number; response?: Response; error?: unknown }
   > {
     try {
       const response = await this.fetchResponse(url, {
@@ -335,7 +318,14 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
           sessionCookie ? { Cookie: sessionCookie } : undefined
         ),
       });
-      if (!response.ok) return { ok: false, status: response.status };
+      if (!response.ok) {
+        throwIfRateLimitedOrChallengedResponse(
+          response,
+          response.url || url,
+          "Failed to fetch Phenom jobs."
+        );
+        return { ok: false, status: response.status, response };
+      }
       const rawDdo = this.extractDdo(await response.text());
       if (rawDdo && typeof rawDdo === "object" && "eagerLoadRefineSearch" in rawDdo &&
           rawDdo.eagerLoadRefineSearch == null) {
@@ -370,6 +360,7 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
       };
     } catch (error) {
       throwIfScrapeAborted(error);
+      if (isDeferrableHttpError(error)) throw error;
       return { ok: false, error };
     }
   }
@@ -378,7 +369,7 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
     refNum: string,
     listing: PhenomListing,
     sessionCookie?: string
-  ): Promise<PhenomHydratedJob> {
+  ): Promise<HydratedJob> {
     const fallback = this.mapListingToJob(refNum, listing);
     try {
       const response = await this.fetchResponse(listing.jobUrl, {
@@ -443,7 +434,7 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
               listing.type ??
               undefined
           ),
-          postedDate: this.parseDate(
+          postedDate: parseSourceDate(
             detail.postedDate ??
               detail.structureData?.datePosted ??
               listing.postedDate
@@ -476,7 +467,7 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
       ),
       department: listing.category ?? undefined,
       employmentType: parseEmploymentType(listing.type ?? undefined),
-      postedDate: this.parseDate(listing.postedDate),
+      postedDate: parseSourceDate(listing.postedDate),
       descriptionQuality: "teaser",
       description: processed?.text ?? undefined,
       descriptionFormat: processed?.format,
@@ -583,12 +574,6 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
       `${basePath}/job/${encodeURIComponent(listing.reqId)}/${slug}`,
       parsed.origin
     ).toString();
-  }
-
-  private parseDate(value?: string | null): Date | undefined {
-    if (!value) return undefined;
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
   }
 
   private collectLocations(

@@ -18,9 +18,10 @@ import type {
   ScraperResult,
 } from "../core/types";
 import {
-  hydrateDetailsInBatches,
+  hydrateJobsInBatches,
   isDeferrableHttpError,
   throwIfRateLimitedOrChallengedResponse,
+  type HydratedJob,
 } from "./shared/detail-hydrator";
 import {
   isDetailFailuresTolerable,
@@ -42,11 +43,6 @@ interface TalentBrewPage {
   ajaxPath: string;
   companyId?: string;
   recordsPerPage: number;
-}
-
-interface TalentBrewHydratedJob {
-  job: ScrapedJob;
-  failed: boolean;
 }
 
 export type TalentBrewConfig = ApiScraperConfig & {
@@ -83,8 +79,8 @@ export class TalentBrewScraper extends AbstractApiScraper<TalentBrewConfig> {
         headers: this.htmlRequestHeaders(),
       });
       if (!firstResponse.ok) {
-        return this.failureForHttpStatus(
-          firstResponse.status,
+        return this.failureForResponse(
+          firstResponse,
           "Failed to fetch the TalentBrew search page."
         );
       }
@@ -157,21 +153,12 @@ export class TalentBrewScraper extends AbstractApiScraper<TalentBrewConfig> {
         }),
         getExternalId: (listing) => this.externalId(companyId, listing.id),
       });
-      const hydrated = await hydrateDetailsInBatches<
-        TalentBrewListing,
-        TalentBrewHydratedJob
-      >({
+      const { jobs, detailFailures, issues } = await hydrateJobsInBatches({
         items: selection.listings,
         initialBatchSize: this.config.detailBatchSize,
         initialDelayMs: this.config.detailDelayMs,
         fetcher: (listing) => this.fetchDetail(companyId, listing),
       });
-      let detailFailures = hydrated.failures;
-      const jobs = hydrated.results.map((result) => {
-        if (result.failed) detailFailures++;
-        return result.job;
-      });
-      const issues = [...hydrated.issues];
       if (!listingComplete) {
         issues.push(
           createScraperError(
@@ -375,7 +362,7 @@ export class TalentBrewScraper extends AbstractApiScraper<TalentBrewConfig> {
   private async fetchDetail(
     companyId: string,
     listing: TalentBrewListing
-  ): Promise<TalentBrewHydratedJob> {
+  ): Promise<HydratedJob> {
     const fallback = this.mapListingToJob(companyId, listing);
     try {
       const response = await this.fetchResponse(listing.url, {

@@ -9,10 +9,9 @@ import {
 } from "@/lib/scraper/types";
 
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
-import { sourceCountryHint, sourceLocations } from "./shared/source-fields";
+import { parseSourceDate, sourceCountryHint, sourceLocations } from "./shared/source-fields";
 import {
   extractOracleDescription,
-  parseOracleDate,
   type OracleDetailRecord as UberDetailRecord,
   type OracleListingRecord as UberListingRecord,
 } from "./shared/oracle-api";
@@ -28,6 +27,7 @@ import {
 
 interface UberListingJob {
   country?: string;
+  primaryLocationCountry?: string;
   locations?: string[];
   id: string;
   title: string;
@@ -116,21 +116,18 @@ export class UberScraper extends AbstractApiScraper<UberConfig> {
   }
 
   private mapOracleListing(listing: UberListingRecord): UberListingJob {
-    const locations = sourceLocations([
-      listing.PrimaryLocation,
-      ...(listing.otherWorkLocations ?? []).map((item) => item.LocationName),
-      ...(listing.secondaryLocations ?? []).map((item) => item.LocationName),
-    ]);
+    const locations = this.collectLocations(listing);
     return {
       id: listing.Id,
       title: listing.Title.trim(),
       url: new URL(`/en/jobs/${listing.Id}/`, this.config.baseUrl).toString(),
       location: locations.join(" | ") || undefined,
       locations,
+      primaryLocationCountry: listing.PrimaryLocationCountry ?? undefined,
       country: sourceCountryHint([listing.PrimaryLocationCountry], locations),
       department:
         listing.Category ?? listing.Department ?? listing.Organization ?? undefined,
-      postedDate: parseOracleDate(listing.PostedDate),
+      postedDate: parseSourceDate(listing.PostedDate),
       seniority: this.mapSeniority(listing.Title),
     };
   }
@@ -144,11 +141,9 @@ export class UberScraper extends AbstractApiScraper<UberConfig> {
       siteNumber: this.config.siteNumber,
       listingId: listing.id,
       fallback: this.mapListingToJob(listing),
+      retryDelayMs: this.config.detailDelayMs,
       fetchResponse: (url) => this.fetchResponse(url, { headers: this.jsonRequestHeaders() }),
-      mapDetail: (detail, fallback) => ({
-        job: this.mapDetailToJob(listing, detail, fallback),
-        failed: false,
-      }),
+      mapDetail: (detail, fallback) => this.mapDetailToJob(listing, detail, fallback),
     });
   }
 
@@ -156,7 +151,7 @@ export class UberScraper extends AbstractApiScraper<UberConfig> {
     listing: UberListingJob,
     detail: UberDetailRecord,
     fallback: ScrapedJob
-  ): ScrapedJob {
+  ): OracleHydratedJob {
     const rawDescription = extractOracleDescription(detail);
     const processed = rawDescription
       ? processDescription(
@@ -164,23 +159,55 @@ export class UberScraper extends AbstractApiScraper<UberConfig> {
           containsHtml(rawDescription) ? "html" : "plain"
         )
       : null;
-    const normalizedLocation = this.normalizeLocation(
-      detail.PrimaryLocation ?? listing.location ?? ""
-    );
+    const locations = this.collectLocations(detail, listing.locations, listing.location);
+    const normalizedLocation = this.normalizeLocation(locations.join(" | "));
 
     return {
-      ...fallback,
-      title: detail.Title.trim() || fallback.title,
-      location: normalizedLocation.location,
-      locationType: normalizedLocation.locationType,
-      department:
-        detail.Category ??
-        detail.Department ??
-        detail.Organization ??
-        fallback.department,
-      description: processed?.text ?? fallback.description,
-      descriptionFormat: processed?.format ?? fallback.descriptionFormat,
+      failed: !processed?.text,
+      job: {
+        ...fallback,
+        title: detail.Title.trim() || fallback.title,
+        location: normalizedLocation.location,
+        locations,
+        country:
+          sourceCountryHint([listing.primaryLocationCountry], locations) ??
+          fallback.country,
+        locationType: normalizedLocation.locationType,
+        department:
+          detail.Category ??
+          detail.Department ??
+          detail.Organization ??
+          fallback.department,
+        description: processed?.text ?? fallback.description,
+        descriptionFormat: processed?.format ?? fallback.descriptionFormat,
+      },
     };
+  }
+
+  private collectLocations(
+    record: {
+      PrimaryLocation?: string | null;
+      otherWorkLocations?: Array<{ LocationName?: string | null }>;
+      secondaryLocations?: Array<{ LocationName?: string | null }>;
+    },
+    fallbackLocations?: string[],
+    fallbackLocation?: string
+  ): string[] {
+    const candidates = sourceLocations([
+      record.PrimaryLocation,
+      ...(record.otherWorkLocations ?? []).map((item) => item.LocationName),
+      ...(record.secondaryLocations ?? []).map((item) => item.LocationName),
+      ...(fallbackLocations ?? []),
+      ...(fallbackLocation?.split(/\s*\|\s*/u) ?? []),
+    ]);
+    const unique = new Map<string, string>();
+    for (const candidate of candidates) {
+      const normalized = candidate.replace(/\s+/gu, " ").trim();
+      if (!normalized) continue;
+      const key = normalized.toLowerCase();
+      if (!unique.has(key)) unique.set(key, normalized);
+    }
+    return Array.from(unique.values());
   }
 
   private mapListingToJob(listing: UberListingJob): ScrapedJob {

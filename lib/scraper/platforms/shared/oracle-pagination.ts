@@ -2,7 +2,6 @@ import {
   abortableDelay,
   throwIfScrapeAborted,
 } from "@/lib/scraper/infrastructure/cancellation";
-import { HttpError } from "@/lib/scraper/infrastructure/http-client";
 import {
   createScraperError,
   parseExternalItems,
@@ -17,9 +16,10 @@ import {
   resolveListingCompleteness,
 } from "./completeness";
 import {
-  hydrateDetailsInBatches,
+  hydrateJobsInBatches,
   isDeferrableHttpError,
   throwIfRateLimitedOrChallengedResponse,
+  type HydratedJob,
 } from "./detail-hydrator";
 import { selectListingsForHydration } from "./listing-selection";
 import {
@@ -147,14 +147,11 @@ export async function fetchOracleListingPage<T>(options: {
 }): Promise<OracleListingPageResult<T>> {
   try {
     const response = await options.fetchResponse(options.url);
-    if (response.status === 429) {
-      throw new HttpError(
-        response.status,
-        `${options.label} listings were throttled`,
-        response.url,
-        response.headers
-      );
-    }
+    throwIfRateLimitedOrChallengedResponse(
+      response,
+      response.url || options.url,
+      `${options.label} listings were throttled`
+    );
     if (!response.ok) return { ok: false, offset: options.offset, status: response.status };
     const payload = parseExternalPayload(
       OracleListingPayloadSchema,
@@ -186,7 +183,7 @@ export async function fetchOracleListingPage<T>(options: {
     };
   } catch (error) {
     throwIfScrapeAborted(error);
-    if (error instanceof HttpError && (error.status === 429 || error.isBrowserChallenge)) throw error;
+    if (isDeferrableHttpError(error)) throw error;
     return { ok: false, offset: options.offset, error };
   }
 }
@@ -222,10 +219,7 @@ function createOracleListingIssue(options: {
   );
 }
 
-export interface OracleHydratedJob {
-  job: ScrapedJob;
-  failed: boolean;
-}
+export type OracleHydratedJob = HydratedJob;
 
 export interface OracleListingFetchResult<T> {
   listings: T[];
@@ -362,18 +356,12 @@ export async function runOraclePlatformScrape<
     };
   }
 
-  const hydrated = await hydrateDetailsInBatches<TListing, OracleHydratedJob>({
+  const { jobs, detailFailures, issues } = await hydrateJobsInBatches({
     items: selection.listings,
     initialBatchSize: options.detailBatchSize,
     initialDelayMs: options.detailDelayMs,
     fetcher: options.hydrateListing,
   });
-  let detailFailures = hydrated.failures;
-  const jobs = hydrated.results.map((result) => {
-    if (result.failed) detailFailures++;
-    return result.job;
-  });
-  const issues = [...hydrated.issues];
   if (listingIssue) issues.push(listingIssue);
   if (detailFailures > 0) {
     issues.push(

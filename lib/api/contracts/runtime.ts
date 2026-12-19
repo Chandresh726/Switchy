@@ -1,12 +1,10 @@
 import { z } from "zod";
 
-import { paginationResponseSchema } from "./common";
+import { paginationResponseSchema, stringIdParamsSchema } from "./common";
 
 export const matchSessionQuerySchema = z.object({ summary: z.enum(["true"]).optional() });
 
-export const matchSessionParamsSchema = z.object({
-  id: z.string().trim().min(1).max(200),
-});
+export const matchSessionParamsSchema = stringIdParamsSchema;
 
 export const schedulerStatusResponseSchema = z.object({
   isActive: z.boolean(),

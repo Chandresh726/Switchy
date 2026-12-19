@@ -4,7 +4,6 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
@@ -12,7 +11,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
 import Database from "better-sqlite3";
@@ -33,14 +31,14 @@ import {
   StateRestoreRecoveryError,
 } from "@/lib/state/restore";
 import { acquireRestoreLock, registerRuntimeLock } from "@/lib/state/runtime-lock";
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 
-const temporaryDirectories: string[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
-function temporaryDirectory(): string {
-  const directory = mkdtempSync(join(tmpdir(), "switchy-state-backup-"));
-  temporaryDirectories.push(directory);
-  return directory;
-}
+const tempDirs = createTempDirectoryTracker("switchy-state-backup-");
+const temporaryDirectory = () => tempDirs.createSync();
 
 function createState(
   directory: string,
@@ -94,13 +92,6 @@ function rewriteManifestChecksum(snapshotDirectory: string, artifactPath: string
   artifact.sha256 = createHash("sha256").update(contents).digest("hex");
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
 }
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  for (const directory of temporaryDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
 
 describe("verified local state backup and restore", () => {
   it("round-trips the database, uploads, empty directories, and encryption secret", async () => {

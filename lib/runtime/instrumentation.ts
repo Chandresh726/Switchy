@@ -25,7 +25,6 @@ function runRuntimeInitializationOnce(): Promise<void> {
     const {
       logRuntimeEvent,
       recordRuntimeError,
-      setLegacyMatchImportRecovery,
       setMatcherDispatchRecovery,
       setScrapeQueueRecovery,
       setSchedulerInitialization,
@@ -58,10 +57,6 @@ function runRuntimeInitializationOnce(): Promise<void> {
         "@/lib/ai/providers/provider-service"
       );
       const configuredLocalCLIProviders = await reconcileConfiguredLocalCLIProviders();
-      const { removeDeprecatedMatchingPreferenceSettings } = await import(
-        "@/lib/settings/settings-service"
-      );
-      await removeDeprecatedMatchingPreferenceSettings();
       const { warmLocalCLIStatuses } = await import("@/lib/ai/local-cli/service");
       void warmLocalCLIStatuses(configuredLocalCLIProviders).catch((error) => {
         console.error("[Instrumentation] Failed to check local CLI providers:", error);
@@ -117,7 +112,6 @@ function runRuntimeInitializationOnce(): Promise<void> {
 
     setScrapeQueueRecovery("pending");
     setMatcherDispatchRecovery("pending");
-    setLegacyMatchImportRecovery("pending");
     const recoverySessionId = crypto.randomUUID();
     void (async () => {
       const scrapeRecovery = (async () => {
@@ -136,25 +130,7 @@ function runRuntimeInitializationOnce(): Promise<void> {
         }
       })();
       const matcherRecovery = (async () => {
-        const { dispatchPendingAIWork, importLegacyMatchWork } = await import(
-          "@/lib/ai/work-items"
-        );
-        let legacyImportError: unknown;
-        try {
-          const imported = importLegacyMatchWork();
-          if (imported > 0) {
-            console.log(`[Instrumentation] Imported ${imported} legacy matcher work items`);
-          }
-          setLegacyMatchImportRecovery("ready");
-        } catch (error) {
-          legacyImportError = error;
-          setLegacyMatchImportRecovery("failed");
-          logRuntimeEvent("matcher", "legacy_match_import_failed", {
-            sessionId: recoverySessionId,
-            code: "legacy_match_import_failed",
-          });
-          console.error("[Instrumentation] Failed to import legacy matcher outbox:", error);
-        }
+        const { dispatchPendingAIWork } = await import("@/lib/ai/work-items");
         try {
           await dispatchPendingAIWork();
           setMatcherDispatchRecovery("ready");
@@ -167,7 +143,6 @@ function runRuntimeInitializationOnce(): Promise<void> {
           console.error("[Instrumentation] Failed to recover matcher outbox:", error);
           throw error;
         }
-        if (legacyImportError) throw legacyImportError;
       })();
       const results = await Promise.allSettled([scrapeRecovery, matcherRecovery]);
       if (results.every((result) => result.status === "fulfilled")) {

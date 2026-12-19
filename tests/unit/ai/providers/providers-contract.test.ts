@@ -15,9 +15,8 @@ vi.mock("@openrouter/ai-sdk-provider", () => ({
   createOpenRouter: mocks.createOpenRouter,
 }));
 
+import { nvidiaProvider, openaiProvider } from "@/lib/ai/providers";
 import { ProviderModelDefinitionSchema } from "@/lib/ai/providers/model-contract";
-import { nvidiaProvider } from "@/lib/ai/providers/nvidia";
-import { openaiProvider } from "@/lib/ai/providers/openai";
 import { OpenRouterProvider } from "@/lib/ai/providers/openrouter";
 import { createEffortReasoningControl } from "@/lib/ai/providers/reasoning-controls";
 

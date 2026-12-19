@@ -1,59 +1,20 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
-import { Button } from "@/components/ui/button";
-import {
-  Archive,
-  Briefcase,
-  Building2,
-  Filter,
-  Loader2,
-  Plus,
-  Square,
-} from "lucide-react";
-import { SessionDeleteDialog } from "@/components/history/shared/session-delete-dialog";
-import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { TRIGGER_LABELS } from "@/components/history/shared/constants";
-import {
-  MetaLine,
-  SessionStat,
-  StatusPill,
-  StatusRail,
-  statusPillClass,
-} from "@/components/history/shared/session-primitives";
-import {
-  cancelScrapeHistorySession,
-  deleteScrapeHistorySession,
-} from "@/lib/api/clients/history";
-import type {
-  ScrapeHistoryResponse,
-  ScrapeHistoryDetailResponse,
-  ScrapeHistorySession,
-} from "@/lib/api/contracts/history";
-import { cn } from "@/lib/utils";
-import {
-  formatDurationFromDates,
-  formatTime,
-  formatDate,
-} from "@/lib/utils/format";
+import { Archive, Briefcase, Building2, Filter, Plus } from "lucide-react";
+
+import { SessionCardShell, SessionProgressBar } from "@/components/history/shared/session-chrome";
+import { SessionStat } from "@/components/history/shared/session-primitives";
+import type { ScrapeHistorySession } from "@/lib/api/contracts/history";
+import { formatDurationFromDates, formatTime } from "@/lib/utils/format";
 import { getScrapeSessionStatusConfig } from "@/lib/utils/status-config";
-import { cacheOwnership, queryKeys } from "@/lib/query-keys";
-import { getApiErrorMessage } from "@/lib/api/error-presentation";
 
 interface SessionCardProps {
   session: ScrapeHistorySession;
 }
 
 export function SessionCard({ session }: SessionCardProps) {
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [isStopping, setIsStopping] = useState(false);
-  const queryClient = useQueryClient();
   const statusConfig = getScrapeSessionStatusConfig(session.status, session.outcomeCounts);
-  const StatusIcon = statusConfig.icon;
   const displayTime = session.scheduledForAt ? new Date(session.scheduledForAt) : session.startedAt;
-
   const progress = session.companiesTotal
     ? Math.round(((session.companiesCompleted || 0) / session.companiesTotal) * 100)
     : 0;
@@ -64,209 +25,54 @@ export function SessionCard({ session }: SessionCardProps) {
     session.totalJobsArchived,
   ].some((value) => (value ?? 0) > 0);
 
-  const handleDelete = async () => {
-    setIsDeleting(true);
-    try {
-      await deleteScrapeHistorySession(session.id);
-
-      void cacheOwnership.clearScrapeHistory(queryClient);
-      toast.success("Session deleted successfully");
-    } catch (error) {
-      console.error("Failed to delete session:", error);
-      toast.error(getApiErrorMessage(error, "Failed to delete session"));
-    } finally {
-      setIsDeleting(false);
-    }
-  };
-
-  const markSessionStoppedInCache = () => {
-    const now = new Date();
-
-    queryClient.setQueriesData<ScrapeHistoryResponse>({
-      queryKey: queryKeys.scrapeHistory.lists(),
-    }, (old) => {
-      if (!old?.sessions) return old;
-      return {
-        ...old,
-        sessions: old.sessions.map((item) =>
-          item.id === session.id
-            ? { ...item, status: "failed", completedAt: now }
-            : item
-        ),
-      };
-    });
-
-    queryClient.setQueriesData<Pick<ScrapeHistoryDetailResponse, "session">>({
-      queryKey: queryKeys.scrapeHistory.detailRoot(session.id),
-    }, (old) => {
-      if (!old?.session) return old;
-      return {
-        ...old,
-        session: {
-          ...old.session,
-          status: "failed",
-          completedAt: now,
-        },
-      };
-    });
-  };
-
-  const handleStop = async () => {
-    setIsStopping(true);
-    markSessionStoppedInCache();
-
-    try {
-      await cancelScrapeHistorySession(session.id);
-
-      toast.success("Stopping scrape session");
-      void cacheOwnership.updateScrapeHistoryStatus(queryClient);
-    } catch (error) {
-      console.error("Failed to stop session:", error);
-      toast.error(getApiErrorMessage(error, "Failed to stop scrape session"));
-      void cacheOwnership.updateScrapeHistoryStatus(queryClient);
-    } finally {
-      setIsStopping(false);
-    }
-  };
-
-  const handleDeleteAreaClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-  };
-
   return (
-    <Link
+    <SessionCardShell
+      sessionId={session.id}
       href={`/history/scrape/${session.id}`}
-      className="group relative block overflow-hidden rounded-lg border border-border bg-card transition-colors hover:border-border/60"
+      kind="scrape"
+      statusConfig={statusConfig}
+      displayTime={displayTime}
+      triggerSource={session.triggerSource}
+      metaItems={[
+        formatDurationFromDates(session.startedAt, session.completedAt),
+        session.completedAt && `Finished ${formatTime(session.completedAt)}`,
+      ]}
+      canStop={session.status === "in_progress"}
     >
-      <StatusRail className={statusConfig.railColor} />
-      <div className="py-4 pl-5 pr-4 sm:pl-6 sm:pr-5">
-        {/* Header */}
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <div
-              className={cn(
-                "flex h-10 w-10 shrink-0 items-center justify-center rounded-md",
-                statusConfig.bgColor
-              )}
-            >
-              <StatusIcon className={cn("h-5 w-5", statusConfig.color)} />
-            </div>
-            <div className="min-w-0">
-              <div className="flex min-w-0 items-center gap-2">
-                <h3 className="truncate text-[15px] font-semibold text-foreground">
-                  {formatDate(displayTime)}{" "}
-                  <span className="font-normal text-muted-foreground">at</span>{" "}
-                  {formatTime(displayTime)}
-                </h3>
-                <span className="shrink-0 rounded border border-border bg-muted/40 px-2 py-1 text-[11px] leading-none text-muted-foreground">
-                  {TRIGGER_LABELS[session.triggerSource] || session.triggerSource}
-                </span>
-              </div>
-              <MetaLine
-                className="mt-1"
-                items={[
-                  formatDurationFromDates(session.startedAt, session.completedAt),
-                  session.completedAt && `Finished ${formatTime(session.completedAt)}`,
-                ]}
-              />
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="flex items-center gap-1" onClick={handleDeleteAreaClick}>
-              {session.status === "in_progress" && (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="text-amber-400 opacity-0 transition-opacity hover:bg-amber-500/10 hover:text-amber-300 group-hover:opacity-100"
-                  onClick={handleStop}
-                  disabled={isStopping}
-                  title="Stop Session"
-                >
-                  {isStopping ? (
-                    <Loader2 className="animate-spin" />
-                  ) : (
-                    <Square />
-                  )}
-                </Button>
-              )}
-
-              <SessionDeleteDialog kind="scrape" onDelete={handleDelete} isDeleting={isDeleting} />
-            </div>
-
-            <StatusPill
-              label={statusConfig.label}
-              className={statusPillClass(statusConfig)}
-            />
-          </div>
+      {session.skipReason && (
+        <div className="mt-3 rounded-md border border-amber-500/15 bg-amber-500/5 px-3 py-2 text-xs text-amber-300">
+          {session.skipReason}
         </div>
+      )}
 
-        {session.skipReason && (
-          <div className="mt-3 rounded-md border border-amber-500/15 bg-amber-500/5 px-3 py-2 text-xs text-amber-300">
-            {session.skipReason}
-          </div>
-        )}
+      {session.status === "in_progress" && (
+        <SessionProgressBar label="Processing Companies..." progress={progress} className="mt-3 pt-3" />
+      )}
 
-        {/* Progress Bar */}
-        {session.status === "in_progress" && (
-          <div className="mt-3 border-t border-border/60 pt-3">
-            <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
-              <span>Processing Companies...</span>
-              <span className="tabular-nums">{progress}%</span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className="h-full bg-blue-500 transition-all duration-300"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Meta Stats */}
-        <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border/60 pt-3">
-          <SessionStat
-            value={`${session.companiesCompleted || 0}/${session.companiesTotal || 0}`}
-            label="companies"
-            icon={Building2}
-          />
-          {hasJobStats && (
-            <>
-              <SessionStat
-                value={session.totalJobsFound || 0}
-                label="found"
-                icon={Briefcase}
-              />
-              <SessionStat
-                value={session.totalJobsAdded || 0}
-                label="new"
-                icon={Plus}
-                accent="emerald"
-              />
-              <SessionStat
-                value={session.totalJobsFiltered || 0}
-                label="filtered"
-                icon={Filter}
-              />
-              <SessionStat
-                value={session.totalJobsArchived || 0}
-                label="archived"
-                icon={Archive}
-              />
-            </>
-          )}
-        </div>
-        {session.outcomeCounts && (
-          <div role="group" aria-label="Company outcomes" className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums">
-            <span className="text-emerald-400">{session.outcomeCounts.success} succeeded</span>
-            <span className="text-amber-400">{session.outcomeCounts.partial} partial</span>
-            <span className="text-red-400">{session.outcomeCounts.failed} failed</span>
-            {session.outcomeCounts.cancelled > 0 && <span className="text-muted-foreground">{session.outcomeCounts.cancelled} cancelled</span>}
-            {session.outcomeCounts.skipped > 0 && <span className="text-muted-foreground">{session.outcomeCounts.skipped} skipped</span>}
-          </div>
+      <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border/60 pt-3">
+        <SessionStat
+          value={`${session.companiesCompleted || 0}/${session.companiesTotal || 0}`}
+          label="companies"
+          icon={Building2}
+        />
+        {hasJobStats && (
+          <>
+            <SessionStat value={session.totalJobsFound || 0} label="found" icon={Briefcase} />
+            <SessionStat value={session.totalJobsAdded || 0} label="new" icon={Plus} accent="emerald" />
+            <SessionStat value={session.totalJobsFiltered || 0} label="filtered" icon={Filter} />
+            <SessionStat value={session.totalJobsArchived || 0} label="archived" icon={Archive} />
+          </>
         )}
       </div>
-    </Link>
+      {session.outcomeCounts && (
+        <div role="group" aria-label="Company outcomes" className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums">
+          <span className="text-emerald-400">{session.outcomeCounts.success} succeeded</span>
+          <span className="text-amber-400">{session.outcomeCounts.partial} partial</span>
+          <span className="text-red-400">{session.outcomeCounts.failed} failed</span>
+          {session.outcomeCounts.cancelled > 0 && <span className="text-muted-foreground">{session.outcomeCounts.cancelled} cancelled</span>}
+          {session.outcomeCounts.skipped > 0 && <span className="text-muted-foreground">{session.outcomeCounts.skipped} skipped</span>}
+        </div>
+      )}
+    </SessionCardShell>
   );
 }

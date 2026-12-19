@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 
 const { renameMock, readdirMock } = vi.hoisted(() => ({
   renameMock: vi.fn(),
@@ -22,7 +23,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 import { LockBusyError, withDirectoryLock } from "@/lib/runtime/file-lock";
 
 describe("withDirectoryLock", () => {
-  const tempDirs: string[] = [];
   const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 
   afterEach(async () => {
@@ -33,14 +33,13 @@ describe("withDirectoryLock", () => {
     if (originalPlatform) {
       Object.defineProperty(process, "platform", originalPlatform);
     }
-    await Promise.all(
-      tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))
-    );
+    await tempDirs.cleanup();
   });
 
+  const tempDirs = createTempDirectoryTracker("switchy-lock-");
+
   it("times out instead of busy-spinning on repeated win32 EPERM when lockPath does not exist", async () => {
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), "switchy-lock-eperm-"));
-    tempDirs.push(tempDir);
+    const tempDir = await tempDirs.create("switchy-lock-eperm-");
     const lockPath = path.join(tempDir, "runtime.lock");
     Object.defineProperty(process, "platform", {
       value: "win32",
@@ -65,8 +64,7 @@ describe("withDirectoryLock", () => {
   it("acquires and releases the lock normally", async () => {
     const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     renameMock.mockImplementation(actualFs.rename);
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), "switchy-lock-ok-"));
-    tempDirs.push(tempDir);
+    const tempDir = await tempDirs.create("switchy-lock-ok-");
     const lockPath = path.join(tempDir, "runtime.lock");
 
     const value = await withDirectoryLock(lockPath, async () => "acquired");
@@ -77,8 +75,7 @@ describe("withDirectoryLock", () => {
   it("retries transient win32 EPERM from readdir during stale-lock reclaim", async () => {
     const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     renameMock.mockImplementation(actualFs.rename);
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), "switchy-lock-readdir-transient-"));
-    tempDirs.push(tempDir);
+    const tempDir = await tempDirs.create("switchy-lock-readdir-transient-");
     const lockPath = path.join(tempDir, "stale.lock");
     await mkdir(lockPath);
     await writeFile(
@@ -109,8 +106,7 @@ describe("withDirectoryLock", () => {
   it("propagates persistent win32 EPERM from readdir during stale-lock reclaim", async () => {
     const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     renameMock.mockImplementation(actualFs.rename);
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), "switchy-lock-readdir-persistent-"));
-    tempDirs.push(tempDir);
+    const tempDir = await tempDirs.create("switchy-lock-readdir-persistent-");
     const lockPath = path.join(tempDir, "stale.lock");
     await mkdir(lockPath);
     await writeFile(

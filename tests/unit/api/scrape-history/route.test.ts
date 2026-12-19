@@ -1,8 +1,7 @@
-import { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { QueueCancellationResult } from "@/lib/scraper/queue/types";
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const store = vi.hoisted(() => ({
   assertAppRequest: vi.fn(),
@@ -36,11 +35,8 @@ import { POST as cancel } from "@/app/api/scrape-history/[id]/cancel/route";
 import { POST as clear } from "@/app/api/maintenance/scrape-history/clear/route";
 import { GET } from "@/app/api/scrape-history/route";
 
-function createRequest(method: "GET" | "POST" | "DELETE", path = ""): NextRequest {
-  return new NextRequest(`http://localhost/api/scrape-history${path}`, {
-    method,
-  });
-}
+const createRequest = (method: "GET" | "POST" | "DELETE", path = "") =>
+  createAuthenticatedRequest(`/api/scrape-history${path}`, { method });
 
 describe("scrape history route", () => {
   beforeEach(() => {

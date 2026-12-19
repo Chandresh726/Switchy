@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { SystemInfo } from "@/components/settings/system-info";
 import { VersionUpdate } from "@/components/settings/version-update";
 import { queryKeys } from "@/lib/query-keys";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({ status: vi.fn(), update: vi.fn(), success: vi.fn() }));
 vi.mock("@/lib/api/clients/lifecycle", () => ({ getLifecycleStatus: mocks.status, requestLifecycleUpdate: mocks.update }));
@@ -15,11 +15,8 @@ const initial = {
   preferences: { startAtLogin: false, openAtLogin: false, automaticUpdates: false, consented: true, running: true, port: 6767 },
   update: { phase: "idle", latestVersion: null, lastCheckedAt: null, message: null, failedVersion: null, downloadedVersion: null },
 };
-function renderSystemInfo() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  render(<QueryClientProvider client={client}><SystemInfo version="1.0.0" dbPath="local" versionAction={<VersionUpdate version="1.0.0" />} /></QueryClientProvider>);
-  return client;
-}
+const renderSystemInfo = () =>
+  renderWithQueryClient(<SystemInfo version="1.0.0" dbPath="local" versionAction={<VersionUpdate version="1.0.0" />} />).queryClient;
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.status.mockResolvedValue(initial);

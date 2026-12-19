@@ -207,23 +207,17 @@ describe("scheduler recovery", () => {
     );
   });
 
-  it("migrates legacy scheduler keys into one versioned recovery record", async () => {
-    store.settings.set("scheduler.pendingRecovery", { key: "scheduler.pendingRecovery", value: "true" });
-    store.settings.set("scheduler.missedCount", { key: "scheduler.missedCount", value: "2" });
-    store.settings.set("scheduler.oldestMissedRun", { key: "scheduler.oldestMissedRun", value: "2026-04-05T00:30:00.000Z" });
-    store.settings.set("scheduler.latestMissedRun", { key: "scheduler.latestMissedRun", value: "2026-04-05T06:30:00.000Z" });
+  it("initializes an empty versioned recovery record when none exists", async () => {
     const scheduler = await import("@/lib/jobs/scheduler");
 
     scheduler.migrateSchedulerRecoveryState();
 
     expect(JSON.parse(store.settings.get("scheduler.recovery.v1")?.value ?? "{}")).toEqual({
       version: 1,
-      pendingMissedCount: 2,
-      oldestMissedRun: "2026-04-05T00:30:00.000Z",
-      latestMissedRun: "2026-04-05T06:30:00.000Z",
+      pendingMissedCount: 0,
+      oldestMissedRun: null,
+      latestMissedRun: null,
     });
-    expect(store.settings.has("scheduler.pendingRecovery")).toBe(false);
-    expect(store.settings.has("scheduler.missedCount")).toBe(false);
   });
 
   it("preserves unsupported future scheduler recovery records", async () => {
@@ -234,17 +228,15 @@ describe("scheduler recovery", () => {
       latestMissedRun: "2026-04-05T06:30:00.000Z",
     });
     store.settings.set("scheduler.recovery.v1", { key: "scheduler.recovery.v1", value: future });
-    store.settings.set("scheduler.pendingRecovery", { key: "scheduler.pendingRecovery", value: "true" });
     const scheduler = await import("@/lib/jobs/scheduler");
 
     expect(() => scheduler.migrateSchedulerRecoveryState()).toThrow(
       "Scheduler recovery state version is unsupported"
     );
     expect(store.settings.get("scheduler.recovery.v1")?.value).toBe(future);
-    expect(store.settings.has("scheduler.pendingRecovery")).toBe(true);
   });
 
-  it("rejects invalid persisted scheduler timestamps without deleting legacy state", async () => {
+  it("rejects invalid persisted scheduler timestamps", async () => {
     const invalid = JSON.stringify({
       version: 1,
       pendingMissedCount: 1,
@@ -252,14 +244,12 @@ describe("scheduler recovery", () => {
       latestMissedRun: "2026-04-05T06:30:00.000Z",
     });
     store.settings.set("scheduler.recovery.v1", { key: "scheduler.recovery.v1", value: invalid });
-    store.settings.set("scheduler.missedCount", { key: "scheduler.missedCount", value: "1" });
     const scheduler = await import("@/lib/jobs/scheduler");
 
     expect(() => scheduler.migrateSchedulerRecoveryState()).toThrow(
       "Scheduler recovery state is invalid"
     );
     expect(store.settings.get("scheduler.recovery.v1")?.value).toBe(invalid);
-    expect(store.settings.has("scheduler.missedCount")).toBe(true);
   });
 
   it("rolls back scheduler recovery state and session metadata on an injected write failure", async () => {

@@ -11,7 +11,6 @@ import {
   companies,
   jobs,
   profile,
-  scrapeMatchOutbox,
   scrapeQueueItems,
   scrapeSessions,
 } from "@/lib/db/schema";
@@ -49,7 +48,6 @@ interface RuntimeHealthState {
   schedulerInitialization: RuntimeInitializationState;
   scrapeQueueRecovery: RuntimeInitializationState;
   matcherDispatchRecovery: RuntimeInitializationState;
-  legacyMatchImportRecovery: RuntimeInitializationState;
   queueRecovery: RuntimeInitializationState;
   lastSuccessfulRecoveryAt: string | null;
   lastSuccessfulDispatchAt: string | null;
@@ -61,7 +59,6 @@ const initialState = (): RuntimeHealthState => ({
   schedulerInitialization: "pending",
   scrapeQueueRecovery: "pending",
   matcherDispatchRecovery: "pending",
-  legacyMatchImportRecovery: "pending",
   queueRecovery: "pending",
   lastSuccessfulRecoveryAt: null,
   lastSuccessfulDispatchAt: null,
@@ -87,13 +84,11 @@ function refreshQueueRecovery(): void {
   if (
     state.scrapeQueueRecovery === "ready"
     && state.matcherDispatchRecovery === "ready"
-    && state.legacyMatchImportRecovery === "ready"
   ) {
     state.queueRecovery = "ready";
   } else if (
     state.scrapeQueueRecovery === "failed"
     || state.matcherDispatchRecovery === "failed"
-    || state.legacyMatchImportRecovery === "failed"
   ) {
     state.queueRecovery = "failed";
   } else {
@@ -111,11 +106,6 @@ export function setScrapeQueueRecovery(next: RuntimeInitializationState): void {
 
 export function setMatcherDispatchRecovery(next: RuntimeInitializationState): void {
   state.matcherDispatchRecovery = next;
-  refreshQueueRecovery();
-}
-
-export function setLegacyMatchImportRecovery(next: RuntimeInitializationState): void {
-  state.legacyMatchImportRecovery = next;
   refreshQueueRecovery();
 }
 
@@ -176,7 +166,6 @@ async function databaseAvailable(database: HealthDatabase): Promise<boolean> {
     await Promise.all([
       database.select({ id: profile.id }).from(profile).limit(1),
       database.select({ id: scrapeQueueItems.id }).from(scrapeQueueItems).limit(1),
-      database.select({ id: scrapeMatchOutbox.id }).from(scrapeMatchOutbox).limit(1),
       database.select({ id: aiWorkItems.id }).from(aiWorkItems).limit(1),
     ]);
     return true;
@@ -187,27 +176,21 @@ async function databaseAvailable(database: HealthDatabase): Promise<boolean> {
 }
 
 async function readQueueMetrics(database: HealthDatabase, now: Date) {
-  const [scrapeOldest, outboxOldest, matcherOldest, scrapeExpired, outboxExpired, matcherExpired] = await Promise.all([
+  const [scrapeOldest, matcherOldest, scrapeExpired, matcherExpired] = await Promise.all([
     database.select({ value: min(scrapeQueueItems.createdAt) }).from(scrapeQueueItems)
       .where(eq(scrapeQueueItems.status, "queued")),
-    database.select({ value: min(scrapeMatchOutbox.createdAt) }).from(scrapeMatchOutbox)
-      .where(eq(scrapeMatchOutbox.status, "pending")),
     database.select({ value: min(aiWorkItems.createdAt) }).from(aiWorkItems)
       .where(eq(aiWorkItems.status, "queued")),
     database.select({ value: count() }).from(scrapeQueueItems).where(and(
       eq(scrapeQueueItems.status, "running"),
       lte(scrapeQueueItems.leaseExpiresAt, now)
     )),
-    database.select({ value: count() }).from(scrapeMatchOutbox).where(and(
-      eq(scrapeMatchOutbox.status, "running"),
-      lte(scrapeMatchOutbox.leaseExpiresAt, now)
-    )),
     database.select({ value: count() }).from(aiWorkItems).where(and(
       eq(aiWorkItems.status, "running"),
       lte(aiWorkItems.leaseExpiresAt, now)
     )),
   ]);
-  const oldestCandidates = [scrapeOldest[0]?.value, outboxOldest[0]?.value, matcherOldest[0]?.value]
+  const oldestCandidates = [scrapeOldest[0]?.value, matcherOldest[0]?.value]
     .filter((value): value is Date => value instanceof Date);
   const oldest = oldestCandidates.length > 0
     ? new Date(Math.min(...oldestCandidates.map((value) => value.getTime())))
@@ -215,7 +198,6 @@ async function readQueueMetrics(database: HealthDatabase, now: Date) {
   return {
     oldestQueuedWorkAgeMs: oldest ? Math.max(0, now.getTime() - oldest.getTime()) : null,
     expiredLeaseCount: Number(scrapeExpired[0]?.value ?? 0)
-      + Number(outboxExpired[0]?.value ?? 0)
       + Number(matcherExpired[0]?.value ?? 0),
   };
 }
@@ -229,7 +211,6 @@ async function probeCandidateDatabase(): Promise<{
       try {
         database.select({ id: profile.id }).from(profile).limit(1).get();
         database.select({ id: scrapeQueueItems.id }).from(scrapeQueueItems).limit(1).get();
-        database.select({ id: scrapeMatchOutbox.id }).from(scrapeMatchOutbox).limit(1).get();
         database.select({ id: aiWorkItems.id }).from(aiWorkItems).limit(1).get();
       } catch {
         recordRuntimeError("database", "database_unavailable");

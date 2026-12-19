@@ -1,6 +1,5 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
-import type { AIContentType } from "@/lib/ai/contracts";
 import type { AIUsagePeriod } from "@/lib/ai/observability";
 import type { AICapabilityGroup } from "@/lib/ai/runtime/capability-groups";
 import type { JobsQueryInput } from "@/lib/api/clients/jobs";
@@ -13,9 +12,6 @@ import type {
 } from "@/lib/api/clients/history";
 import type {
   PeopleImportSessionsQueryInput,
-  PeopleImportSessionDetailQueryInput,
-  PeopleDuplicatesQueryInput,
-  CompanyAliasesQueryInput,
   PeopleQueryInput,
   UnmatchedCompaniesQueryInput,
   UnmatchedCompanyPeopleQueryInput,
@@ -29,9 +25,6 @@ import {
 import { jobsQuerySchema } from "@/lib/api/contracts/jobs";
 import {
   peopleImportSessionsQuerySchema,
-  peopleImportSessionDetailQuerySchema,
-  peopleDuplicatesQuerySchema,
-  companyAliasesQuerySchema,
   peopleListQuerySchema,
   unmatchedCompaniesQuerySchema,
   unmatchedCompanyPeopleQuerySchema,
@@ -82,15 +75,12 @@ export const queryKeys = {
       "list",
       canonicalSchemaParams(jobsQuerySchema, params),
     ] as const,
-    details: () => ["jobs", "detail"] as const,
     detail: (id: number) => ["jobs", "detail", id] as const,
   },
   stats: {
     all: ["stats"] as const,
-    detail: () => ["stats", "detail"] as const,
   },
   companies: {
-    all: ["companies"] as const,
     list: () => ["companies", "list"] as const,
     overviews: () => ["companies", "overview"] as const,
     overview: (id: number, section?: string) => section
@@ -100,37 +90,17 @@ export const queryKeys = {
   },
   people: {
     all: ["people"] as const,
-    lists: () => ["people", "list"] as const,
     list: (params: PeopleQueryInput = {}) => [
       "people",
       "list",
       canonicalSchemaParams(peopleListQuerySchema, params),
-    ] as const,
-    details: () => ["people", "detail"] as const,
-    detail: (id: number) => ["people", "detail", id] as const,
-    duplicates: (params: PeopleDuplicatesQueryInput = {}) => [
-      "people",
-      "duplicates",
-      canonicalSchemaParams(peopleDuplicatesQuerySchema, params),
     ] as const,
     importSessions: (params: PeopleImportSessionsQueryInput = {}) => [
       "people",
       "import-sessions",
       canonicalSchemaParams(peopleImportSessionsQuerySchema, params),
     ] as const,
-    importSession: (id: string, params: PeopleImportSessionDetailQueryInput = {}) => [
-      "people",
-      "import-session",
-      id,
-      canonicalSchemaParams(peopleImportSessionDetailQuerySchema, params),
-    ] as const,
-    companyAliases: (params: CompanyAliasesQueryInput = {}) => [
-      "people",
-      "company-aliases",
-      canonicalSchemaParams(companyAliasesQuerySchema, params),
-    ] as const,
     unmatchedCompanies: {
-      all: () => ["people", "unmatched-companies"] as const,
       list: (params: UnmatchedCompaniesQueryInput = {}) => [
         "people",
         "unmatched-companies",
@@ -152,7 +122,6 @@ export const queryKeys = {
     },
   },
   profile: {
-    all: ["profile"] as const,
     detail: () => ["profile", "detail"] as const,
     skills: (profileId: number | null) => ["profile", "skills", profileId] as const,
     experience: (profileId: number | null) => ["profile", "experience", profileId] as const,
@@ -170,7 +139,6 @@ export const queryKeys = {
     all: ["providers"] as const,
     list: () => ["providers", "list"] as const,
     status: (providerId: string) => ["providers", "status", providerId] as const,
-    models: () => ["providers", "models"] as const,
     model: (providerId: string) => ["providers", "models", providerId] as const,
   },
   matchHistory: {
@@ -182,7 +150,6 @@ export const queryKeys = {
       "list",
       canonicalSchemaParams(historyQuerySchema, params),
     ] as const,
-    details: () => ["history", "match", "detail"] as const,
     detailRoot: (id: string) => ["history", "match", "detail", id] as const,
     detail: (id: string, params: HistoryDetailQueryInput = {}) => [
       ...queryKeys.matchHistory.detailRoot(id),
@@ -198,7 +165,6 @@ export const queryKeys = {
       "list",
       canonicalSchemaParams(scrapeHistoryQuerySchema, params),
     ] as const,
-    details: () => ["history", "scrape", "detail"] as const,
     detailRoot: (id: string) => ["history", "scrape", "detail", id] as const,
     detail: (id: string, params: ScrapeHistoryDetailQueryInput = {}) => [
       ...queryKeys.scrapeHistory.detailRoot(id),
@@ -207,36 +173,30 @@ export const queryKeys = {
   },
   resumeHistory: {
     all: ["history", "resume"] as const,
-    lists: () => ["history", "resume", "list"] as const,
     list: (params: ResumeHistoryQueryInput = {}) => [
       "history",
       "resume",
       "list",
       canonicalSchemaParams(resumeHistoryQuerySchema, params),
     ] as const,
-    details: () => ["history", "resume", "detail"] as const,
     detail: (id: string) => ["history", "resume", "detail", id] as const,
   },
   runtime: {
     scheduler: () => ["runtime", "scheduler"] as const,
     schedulerHost: () => ["runtime", "scheduler", "host"] as const,
     lifecycle: () => ["runtime", "lifecycle"] as const,
-    matchSessions: () => ["runtime", "match-session"] as const,
     matchSession: (id: string | null) => ["runtime", "match-session", id] as const,
     unmatchedJobs: () => ["runtime", "unmatched-jobs"] as const,
     unmatchedJobsCount: (days: number) => ["runtime", "unmatched-jobs", days] as const,
-    health: () => ["runtime", "health"] as const,
     readiness: () => ["runtime", "health", "readiness"] as const,
     diagnostics: () => ["runtime", "health", "diagnostics"] as const,
   },
   ai: {
-    all: ["ai"] as const,
     history: () => ["ai", "history"] as const,
     usages: () => ["ai", "usage"] as const,
     usage: (days: AIUsagePeriod, group: AICapabilityGroup | "all" = "all") =>
       ["ai", "usage", days, group] as const,
     contents: () => ["ai", "content"] as const,
-    content: (jobId: number, type: AIContentType) => ["ai", "content", jobId, type] as const,
   },
 } as const;
 

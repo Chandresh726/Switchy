@@ -1,11 +1,9 @@
-import type { ReactNode } from "react";
-
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { useSettingsProviders } from "@/components/settings/use-settings-providers";
 import { queryKeys } from "@/lib/query-keys";
+import { createQueryClientWrapper, createTestQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   getProviders: vi.fn(), getLocalCLIStatus: vi.fn(), getProviderModels: vi.fn(),
@@ -35,11 +33,9 @@ beforeEach(() => {
 function setup(record = provider) {
   const saved = { ...record, lastCheckedAt: new Date().toISOString() };
   mocks.getProviders.mockResolvedValue([saved]);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const client = createTestQueryClient({ gcTime: 0 });
   client.setQueryData(queryKeys.providers.list(), [saved]);
-  return renderHook(() => useSettingsProviders(), {
-    wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
-  });
+  return renderHook(() => useSettingsProviders(), { wrapper: createQueryClientWrapper(client) });
 }
 
 it("uses the existing refresh action to recover a CLI login without rediscovering models twice", async () => {

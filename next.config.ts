@@ -16,7 +16,6 @@ const nextConfig: NextConfig = {
     "/*": [
       "./coverage/**/*",
       "./demo-video/**/*",
-      "./docs/**/*",
       "./landing/**/*",
       "./packages/**/*",
       "./tests/**/*",

@@ -6,7 +6,6 @@ import {
   aiWorkItems,
   companies,
   matchSessions,
-  scrapeMatchOutbox,
   scrapeQueueItems,
   scrapeSessions,
   scrapingLogs,
@@ -373,25 +372,13 @@ export class DrizzleScrapeHistoryStore implements ScrapeHistoryStore {
 
   /**
    * Resolves the match session that each scraping log handed its jobs to, so the
-   * UI can deep-link into that match session. Reads the current durable work
-   * table first and falls back to the legacy outbox for pre-migration rows.
+   * UI can deep-link into that match session.
    */
   private getMatchSessionIdsByLog(logIds: number[]): Map<number, string> {
     const byLogId = new Map<number, string>();
     if (logIds.length === 0) return byLogId;
 
     for (const batch of chunkSqliteParameters(logIds, HISTORY_LOOKUP_BATCH_SIZE)) {
-      for (const row of this.database
-        .select({
-          logId: scrapeMatchOutbox.scrapingLogId,
-          matchSessionId: scrapeMatchOutbox.id,
-        })
-        .from(scrapeMatchOutbox)
-        .where(inArray(scrapeMatchOutbox.scrapingLogId, batch))
-        .all()) {
-        byLogId.set(row.logId, row.matchSessionId);
-      }
-
       for (const row of this.database
         .select({
           logId: aiWorkItems.scrapingLogId,
@@ -514,19 +501,6 @@ function findActiveSessionIds(tx: HistoryTransaction, candidateBatch: string[]):
   );
   for (const row of tx
     .selectDistinct({ sessionId: scrapingLogs.sessionId })
-    .from(scrapeMatchOutbox)
-    .innerJoin(scrapingLogs, eq(scrapingLogs.id, scrapeMatchOutbox.scrapingLogId))
-    .where(
-      and(
-        inArray(scrapingLogs.sessionId, candidateBatch),
-        inArray(scrapeMatchOutbox.status, ["pending", "running"])
-      )
-    )
-    .all()) {
-    if (row.sessionId) active.add(row.sessionId);
-  }
-  for (const row of tx
-    .selectDistinct({ sessionId: scrapingLogs.sessionId })
     .from(aiWorkItems)
     .innerJoin(scrapingLogs, eq(scrapingLogs.id, aiWorkItems.scrapingLogId))
     .where(
@@ -560,22 +534,15 @@ function deleteInactiveScrapeSessions(
     );
     if (sessionIds.length === 0) continue;
 
-    const matchSessionIds = Array.from(new Set([
-      ...tx
-        .select({ id: scrapeMatchOutbox.id })
-        .from(scrapeMatchOutbox)
-        .innerJoin(scrapingLogs, eq(scrapeMatchOutbox.scrapingLogId, scrapingLogs.id))
-        .where(inArray(scrapingLogs.sessionId, sessionIds))
-        .all()
-        .map((row) => row.id),
-      ...tx
+    const matchSessionIds = Array.from(new Set(
+      tx
         .select({ id: aiWorkItems.matchSessionId })
         .from(aiWorkItems)
         .innerJoin(scrapingLogs, eq(aiWorkItems.scrapingLogId, scrapingLogs.id))
         .where(inArray(scrapingLogs.sessionId, sessionIds))
         .all()
-        .flatMap((row) => (row.id ? [row.id] : [])),
-    ]));
+        .flatMap((row) => (row.id ? [row.id] : []))
+    ));
     for (const matchBatch of chunkSqliteParameters(
       matchSessionIds,
       HISTORY_DELETE_BATCH_SIZE

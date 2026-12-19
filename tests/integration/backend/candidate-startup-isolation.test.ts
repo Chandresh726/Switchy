@@ -14,7 +14,6 @@ const mocks = vi.hoisted(() => ({
   setSchedulerInitialization: vi.fn(),
   setScrapeQueueRecovery: vi.fn(),
   setMatcherDispatchRecovery: vi.fn(),
-  setLegacyMatchImportRecovery: vi.fn(),
   reconcileAbandonedRuns: vi.fn(async () => 0),
   reconcileResumeStorage: vi.fn(async () => ({
     ready: 0,
@@ -23,7 +22,6 @@ const mocks = vi.hoisted(() => ({
     orphanedDeleted: 0,
   })),
   reconcileConfiguredLocalCLIProviders: vi.fn(async () => []),
-  removeDeprecatedMatchingPreferenceSettings: vi.fn(async () => undefined),
   warmLocalCLIStatuses: vi.fn(async () => undefined),
   migrateSchedulerRecoveryState: vi.fn(),
   startScheduler: vi.fn(async () => undefined),
@@ -31,7 +29,6 @@ const mocks = vi.hoisted(() => ({
   recoverSchedulerOnBoot: vi.fn(async () => ({ status: "not_needed" as const })),
   syncSchedulerHost: vi.fn(async () => "skipped" as const),
   recoverPendingScrapeQueue: vi.fn(async () => undefined),
-  importLegacyMatchWork: vi.fn(() => 0),
   dispatchPendingAIWork: vi.fn(async () => undefined),
   reconcileMatchNotifications: vi.fn(async () => undefined),
 }));
@@ -46,7 +43,6 @@ vi.mock("@/lib/runtime/health", () => ({
   setSchedulerInitialization: mocks.setSchedulerInitialization,
   setScrapeQueueRecovery: mocks.setScrapeQueueRecovery,
   setMatcherDispatchRecovery: mocks.setMatcherDispatchRecovery,
-  setLegacyMatchImportRecovery: mocks.setLegacyMatchImportRecovery,
 }));
 vi.mock("@/lib/ai/runtime", () => ({
   aiRunRepository: { reconcileAbandonedRuns: mocks.reconcileAbandonedRuns },
@@ -56,9 +52,6 @@ vi.mock("@/lib/application/profile-resume-service", () => ({
 }));
 vi.mock("@/lib/ai/providers/provider-service", () => ({
   reconcileConfiguredLocalCLIProviders: mocks.reconcileConfiguredLocalCLIProviders,
-}));
-vi.mock("@/lib/settings/settings-service", () => ({
-  removeDeprecatedMatchingPreferenceSettings: mocks.removeDeprecatedMatchingPreferenceSettings,
 }));
 vi.mock("@/lib/ai/local-cli/service", () => ({
   warmLocalCLIStatuses: mocks.warmLocalCLIStatuses,
@@ -76,7 +69,6 @@ vi.mock("@/lib/scraper", () => ({
   getLocalScrapeQueueService: () => ({ recoverPending: mocks.recoverPendingScrapeQueue }),
 }));
 vi.mock("@/lib/ai/work-items", () => ({
-  importLegacyMatchWork: mocks.importLegacyMatchWork,
   dispatchPendingAIWork: mocks.dispatchPendingAIWork,
 }));
 vi.mock("@/lib/notifications/service", () => ({
@@ -94,7 +86,6 @@ const STARTUP_WORK_MOCKS = [
   mocks.reconcileAbandonedRuns,
   mocks.reconcileResumeStorage,
   mocks.reconcileConfiguredLocalCLIProviders,
-  mocks.removeDeprecatedMatchingPreferenceSettings,
   mocks.warmLocalCLIStatuses,
   mocks.migrateSchedulerRecoveryState,
   mocks.startScheduler,
@@ -102,7 +93,6 @@ const STARTUP_WORK_MOCKS = [
   mocks.recoverSchedulerOnBoot,
   mocks.syncSchedulerHost,
   mocks.recoverPendingScrapeQueue,
-  mocks.importLegacyMatchWork,
   mocks.dispatchPendingAIWork,
   mocks.reconcileMatchNotifications,
 ];
@@ -111,7 +101,6 @@ const STARTUP_STATUS_MOCKS = [
   mocks.setSchedulerInitialization,
   mocks.setScrapeQueueRecovery,
   mocks.setMatcherDispatchRecovery,
-  mocks.setLegacyMatchImportRecovery,
 ];
 
 function clearInstrumentationState(): void {

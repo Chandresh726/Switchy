@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { IBrowserClient } from "@/lib/scraper/infrastructure/browser-client";
 import { HttpError, type IHttpClient } from "@/lib/scraper/infrastructure/http-client";
 import { EightfoldScraper } from "@/lib/scraper/platforms/eightfold";
 import { LeverScraper } from "@/lib/scraper/platforms/lever";
@@ -10,14 +9,17 @@ import { SmartRecruitersScraper } from "@/lib/scraper/platforms/smartrecruiters"
 import { TalentBrewScraper } from "@/lib/scraper/platforms/talentbrew";
 import { UberScraper } from "@/lib/scraper/platforms/uber";
 import { ListingQueryOptimizer } from "@/lib/scraper/platforms/shared/query-optimizer";
-import { createHttpClientStub } from "@test/helpers/scraper-clients";
+import {
+  createBrowserClientStub,
+  createHttpClientStub,
+} from "@test/helpers/scraper-clients";
 
 const skipDetails = { filters: { country: "India", titleKeywords: ["__skip_details__"] } };
 function state() {
   const values = new Map<string, unknown>();
   return { get: (key: string) => values.get(key), set: (key: string, value: unknown) => { values.set(key, value); }, delete: (key: string) => { values.delete(key); } };
 }
-const browser = { bootstrap: vi.fn(), withBrowser: vi.fn(), close: vi.fn() } satisfies IBrowserClient;
+const browser = createBrowserClientStub();
 
 function talentPage(ids: number[], total: number, size: number) {
   return `<section data-total-results="${total}" data-total-pages="${Math.ceil(total / size)}" data-records-per-page="${size}" data-ajax-url="/search-jobs/results" data-company-id="27595">

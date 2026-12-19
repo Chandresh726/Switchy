@@ -71,7 +71,6 @@ const JOB_DETAIL_SELECTION = {
 
 function baseConditions(query: JobsQuery) {
   const conditions = [];
-  if (query.companyId) conditions.push(eq(jobs.companyId, query.companyId));
   if (query.companyIds?.length === 1) conditions.push(eq(jobs.companyId, query.companyIds[0]));
   else if (query.companyIds && query.companyIds.length > 1) conditions.push(or(...query.companyIds.map((id) => eq(jobs.companyId, id))));
   if (query.status) conditions.push(eq(jobs.status, query.status));

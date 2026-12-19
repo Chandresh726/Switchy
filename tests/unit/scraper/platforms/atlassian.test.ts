@@ -228,4 +228,55 @@ describe("AtlassianScraper", () => {
     if (result.outcome !== "partial") return;
     expect(result.issues?.length).toBeGreaterThan(0);
   });
+
+  it("treats an uncorroborated empty Atlassian feed as incomplete/non-authoritative for archival", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    const scraper = new AtlassianScraper(createHttpClientStub({ fetch: fetchMock }));
+
+    const result = await scraper.scrape("https://www.atlassian.com/company/careers/all-jobs");
+
+    expect(result).toMatchObject({
+      outcome: "partial",
+      jobs: [],
+      totalListings: 0,
+      openExternalIds: [],
+      listingCompleteness: "unknown",
+    });
+    if (result.outcome !== "partial") return;
+    expect(result.issues?.[0]?.message).toContain("uncorroborated empty feed");
+  });
+
+  it("treats a zero-match source URL filter on a non-empty feed as complete", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify([
+          {
+            id: 101,
+            title: "Software Engineer",
+            category: "Engineering",
+            locations: ["Bengaluru, India"],
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    const scraper = new AtlassianScraper(createHttpClientStub({ fetch: fetchMock }));
+
+    const result = await scraper.scrape(
+      "https://www.atlassian.com/company/careers/all-jobs?team=Legal"
+    );
+
+    expect(result).toMatchObject({
+      outcome: "success",
+      jobs: [],
+      totalListings: 0,
+      openExternalIds: [],
+      listingCompleteness: "complete",
+    });
+  });
 });

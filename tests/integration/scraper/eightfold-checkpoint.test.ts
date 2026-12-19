@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { DrizzleScrapeFetchStateStore } from "@/lib/scraper/infrastructure/fetch-state-store";
 import { EightfoldScraper } from "@/lib/scraper/platforms/eightfold";
-import { createHttpClientStub } from "@test/helpers/scraper-clients";
+import {
+  createBrowserClientStub,
+  createHttpClientStub,
+} from "@test/helpers/scraper-clients";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 import { createEightfoldSearchResponse } from "@test/fixtures/platforms/eightfold";
 
@@ -23,7 +26,7 @@ describe("durable Eightfold recovery", () => {
       }
       return createEightfoldSearchResponse(Array.from({ length: 10 }, (_, index) => offset + index + 1), 30);
     }) });
-    const browser = { bootstrap: async () => null, withBrowser: async <T,>(): Promise<T> => { throw new Error("unused"); }, close: async () => undefined };
+    const browser = createBrowserClientStub();
     const options = { filters: { titleKeywords: ["__skip_details__"] } };
     const source = "https://nvidia.eightfold.ai/careers?location=India";
     const first = new EightfoldScraper(http, browser, { retries: 0, requestDelayMs: 0 }, undefined,

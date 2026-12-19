@@ -15,7 +15,6 @@ import {
   parseExternalItems,
   type ApiScraperConfig,
   type EmploymentType,
-  type ScraperError,
   type ScrapeOptions,
   type ScrapedJob,
   type ScraperResult,
@@ -24,8 +23,9 @@ import {
 import type { ListingQueryOptimizer } from "./shared/query-optimizer";
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
 import {
-  hydrateDetailsInBatches,
+  hydrateJobsInBatches,
   throwIfRateLimitedOrChallengedResponse,
+  type HydratedJob,
 } from "./shared/detail-hydrator";
 import { selectListingsForHydration } from "./shared/listing-selection";
 
@@ -89,11 +89,6 @@ interface RipplingListingJob {
   department: string;
   location: string;
   locationType: "remote" | "hybrid" | "onsite" | undefined;
-}
-
-interface RipplingHydratedJob {
-  job: ScrapedJob;
-  failed: boolean;
 }
 
 export type RipplingConfig = ApiScraperConfig & {
@@ -213,23 +208,16 @@ export class RipplingScraper extends AbstractApiScraper<RipplingConfig> {
         };
       }
 
-      const hydrated = await hydrateDetailsInBatches<
-        RipplingListingJob,
-        RipplingHydratedJob
-      >({
+      const {
+        jobs: scrapedJobs,
+        detailFailures,
+        issues,
+      } = await hydrateJobsInBatches({
         items: jobsToFetch,
         initialBatchSize: this.config.detailBatchSize,
         initialDelayMs: this.config.detailDelayMs,
         fetcher: async (job) => this.fetchAndHydrateJob(job),
       });
-
-      let detailFailures = hydrated.failures;
-      const scrapedJobs = hydrated.results.map((result) => {
-        if (result.failed) detailFailures++;
-        return result.job;
-      });
-
-      const issues: ScraperError[] = [...hydrated.issues];
       if (!listingResult.isComplete) {
         issues.push(
           createScraperError(
@@ -406,7 +394,7 @@ export class RipplingScraper extends AbstractApiScraper<RipplingConfig> {
 
   private async fetchAndHydrateJob(
     listing: RipplingListingJob
-  ): Promise<RipplingHydratedJob> {
+  ): Promise<HydratedJob> {
     const fallback = this.mapListingToJob(listing);
 
     const response = await this.fetchResponse(listing.url, {

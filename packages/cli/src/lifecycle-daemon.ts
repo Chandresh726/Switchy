@@ -24,7 +24,7 @@ export async function serveLifecycle(login: boolean): Promise<20 | 21> {
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
       const watchers = [watch(paths.runtime, (_, name) => {
-        if (["lifecycle.json", "update-request.json", "update-requests", "process.json"].includes(String(name))) notify();
+        if (["lifecycle.json", "update-requests", "process.json"].includes(String(name))) notify();
       }), watch(files.requests, notify)];
       // Watchers are a latency optimization. The timer also recovers from
       // missed filesystem events and notices an unexpected application exit.

@@ -2,12 +2,16 @@ import { z } from "zod";
 
 import { COMPANY_PLATFORMS } from "@/lib/companies/platforms";
 
-import { positiveIntegerIdSchema } from "./common";
-import { jobStatusSchema } from "./jobs";
+import {
+  nullableIsoDateSchema,
+  numericIdParamsSchema,
+  positiveIntegerIdSchema,
+} from "./common";
+import { jobStatusCountsSchema, jobStatusSchema } from "./jobs";
 
 export const companyPlatformSchema = z.enum(COMPANY_PLATFORMS);
 
-export const companyIdParamsSchema = z.object({ id: positiveIntegerIdSchema });
+export const companyIdParamsSchema = numericIdParamsSchema;
 
 const optionalPlatformSchema = z
   .union([companyPlatformSchema, z.literal(""), z.null()])
@@ -40,7 +44,6 @@ export const companyIdsBodySchema = z.object({
 });
 export const companyBulkActiveBodySchema = companyIdsBodySchema.extend({ isActive: z.boolean() });
 
-const dateValueSchema = z.iso.datetime().nullable();
 const requiredDateValueSchema = z.iso.datetime();
 
 export const companyWriteResponseSchema = z.object({
@@ -52,9 +55,9 @@ export const companyWriteResponseSchema = z.object({
   platform: z.string().nullable(),
   boardToken: z.string().nullable(),
   isActive: z.boolean(),
-  lastScrapedAt: dateValueSchema,
+  lastScrapedAt: nullableIsoDateSchema,
   createdAt: requiredDateValueSchema,
-  updatedAt: dateValueSchema,
+  updatedAt: nullableIsoDateSchema,
 });
 
 export const companiesResponseSchema = z.array(companyWriteResponseSchema);
@@ -88,12 +91,11 @@ const companyJobSchema = z.object({
   url: z.string(),
   status: jobStatusSchema,
   matchScore: z.number().nullable(),
-  matchLegacy: z.boolean().optional(),
   location: z.string().nullable(),
   sourceLocations: z.array(z.string()).nullable().optional(),
   locationType: z.string().nullable(),
-  discoveredAt: dateValueSchema,
-  viewedAt: dateValueSchema,
+  discoveredAt: nullableIsoDateSchema,
+  viewedAt: nullableIsoDateSchema,
 });
 
 const companyPersonSchema = z.object({
@@ -105,44 +107,29 @@ const companyPersonSchema = z.object({
   profileUrl: z.string(),
   email: z.string().nullable(),
   position: z.string().nullable(),
-  connectedOn: dateValueSchema,
+  connectedOn: nullableIsoDateSchema,
   isStarred: z.boolean(),
   notes: z.string().nullable(),
   roleTag: z.string().nullable(),
   roleTagSource: z.string().nullable(),
   lastSeenAt: requiredDateValueSchema,
-  createdAt: dateValueSchema,
-  updatedAt: dateValueSchema,
+  createdAt: nullableIsoDateSchema,
+  updatedAt: nullableIsoDateSchema,
   isRecruiter: z.boolean(),
 });
 
 export const companyOverviewResponseSchema = z.object({
-  company: z.object({
-    id: z.number().int().positive(),
-    name: z.string(),
-    careersUrl: z.string(),
-    logoUrl: z.string().nullable(),
-    notes: z.string().nullable(),
-    platform: z.string().nullable(),
-    canScrapeJobs: z.boolean(),
-    isActive: z.boolean(),
-    lastScrapedAt: dateValueSchema,
-  }),
+  company: companyWriteResponseSchema
+    .omit({ boardToken: true, createdAt: true, updatedAt: true })
+    .extend({ canScrapeJobs: z.boolean() }),
   stats: z.object({
     openJobs: z.number().int().nonnegative(),
     highMatchJobs: z.number().int().nonnegative(),
     mappedPeople: z.number().int().nonnegative(),
     starredPeople: z.number().int().nonnegative(),
-    statusCounts: z.object({
-      new: z.number().int().nonnegative(),
-      viewed: z.number().int().nonnegative(),
-      interested: z.number().int().nonnegative(),
-      applied: z.number().int().nonnegative(),
-      rejected: z.number().int().nonnegative(),
-      archived: z.number().int().nonnegative(),
-    }),
+    statusCounts: jobStatusCountsSchema,
     jobsDiscoveredLast7Days: z.number().int().nonnegative(),
-    lastJobDiscoveredAt: dateValueSchema,
+    lastJobDiscoveredAt: nullableIsoDateSchema,
   }),
   jobs: z.array(companyJobSchema),
   topMatches: z.array(companyJobSchema),
@@ -154,8 +141,8 @@ export const companyOverviewResponseSchema = z.object({
       triggerSource: z.string().nullable(),
       jobsFound: z.number().nullable(),
       jobsAdded: z.number().nullable(),
-      startedAt: dateValueSchema,
-      completedAt: dateValueSchema,
+      startedAt: nullableIsoDateSchema,
+      completedAt: nullableIsoDateSchema,
     })),
     matchSessions: z.array(z.object({
       id: z.string(),
@@ -165,17 +152,12 @@ export const companyOverviewResponseSchema = z.object({
       jobsCompleted: z.number().nullable(),
       jobsSucceeded: z.number().nullable(),
       jobsFailed: z.number().nullable(),
-      startedAt: dateValueSchema,
-      completedAt: dateValueSchema,
+      startedAt: nullableIsoDateSchema,
+      completedAt: nullableIsoDateSchema,
     })),
   }),
 });
 
-export const companyBulkJobsResponseSchema = z.object({
-  success: z.boolean(),
-  deletedCount: z.number().int().nonnegative(),
-  message: z.string(),
-});
 export const companyBulkDeleteResponseSchema = z.object({
   success: z.boolean(),
   deletedCompanies: z.number().int().nonnegative(),

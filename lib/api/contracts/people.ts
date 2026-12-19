@@ -1,31 +1,35 @@
 import { z } from "zod";
 
 import {
+  booleanStringSchema,
+  nullableIsoDateSchema,
+  numericIdParamsSchema,
   paginationLimitSchema,
   paginationOffsetSchema,
   paginationQuerySchema,
   paginationResponseSchema,
   positiveIntegerIdSchema,
+  stringIdParamsSchema,
 } from "./common";
 
-const nullableIsoDateSchema = z.iso.datetime().nullable();
+const personSourceSchema = z.enum(["linkedin", "apollo", "manual"]);
 
 export const peopleSourceSchema = z.enum(["linkedin", "apollo"]);
 export const peopleImportModeSchema = z.enum(["merge", "replace"]);
-export const personIdParamsSchema = z.object({ id: positiveIntegerIdSchema });
+export const personIdParamsSchema = numericIdParamsSchema;
 export const personSourceParamsSchema = z.object({
   id: positiveIntegerIdSchema,
   sourceRecordId: positiveIntegerIdSchema,
 });
-export const peopleImportSessionParamsSchema = z.object({ id: z.string().trim().min(1).max(200) });
+export const peopleImportSessionParamsSchema = stringIdParamsSchema;
 
 export const peopleListQuerySchema = z.object({
   search: z.string().trim().max(200).optional(),
   companyId: positiveIntegerIdSchema.optional(),
   source: z.enum(["linkedin", "apollo", "manual", "all"]).optional(),
-  starred: z.enum(["true", "false"]).optional(),
+  starred: booleanStringSchema.optional(),
   active: z.enum(["true", "false", "all"]).optional(),
-  unmatched: z.enum(["true", "false"]).optional(),
+  unmatched: booleanStringSchema.optional(),
   limit: paginationLimitSchema(200, 100),
   offset: paginationOffsetSchema,
   sortBy: z.enum(["lastSeenAt", "fullName", "createdAt", "isStarred"]).default("lastSeenAt"),
@@ -33,7 +37,7 @@ export const peopleListQuerySchema = z.object({
 });
 
 export const unmatchedCompaniesQuerySchema = z.object({
-  summaryOnly: z.enum(["true", "false"]).optional(),
+  summaryOnly: booleanStringSchema.optional(),
   search: z.string().trim().max(200).optional(),
   limit: paginationLimitSchema(200, 100),
   offset: paginationOffsetSchema,
@@ -99,7 +103,7 @@ export const apolloMappingSchema = z.record(z.string(), z.string().max(500));
 
 export const personResponseSchema = z.object({
   id: z.number().int().positive(),
-  source: z.enum(["linkedin", "apollo", "manual"]),
+  source: personSourceSchema,
   sourceRecordKey: z.string().nullable(),
   identityKey: z.string(),
   fullName: z.string(),
@@ -152,9 +156,8 @@ export const peopleImportPreviewResponseSchema = z.object({
   sampleRows: z.array(z.record(z.string(), z.string())),
   totalRows: z.number().int().nonnegative(),
 });
-export const peopleImportResponseSchema = z.object({
-  sessionId: z.string(),
-  source: z.enum(["linkedin", "apollo", "manual"]),
+const peopleImportCountsSchema = z.object({
+  source: personSourceSchema,
   fileName: z.string(),
   totalRows: z.number().int().nonnegative(),
   insertedRows: z.number().int().nonnegative(),
@@ -165,22 +168,14 @@ export const peopleImportResponseSchema = z.object({
   deactivatedRows: z.number().int().nonnegative(),
   invalidRows: z.number().int().nonnegative(),
   unmatchedCompanyRows: z.number().int().nonnegative(),
+});
+export const peopleImportResponseSchema = peopleImportCountsSchema.extend({
+  sessionId: z.string(),
   errors: z.array(z.object({ rowNumber: z.number().int().positive(), reason: z.string() })),
 });
-const peopleImportSessionResponseSchema = z.object({
+const peopleImportSessionResponseSchema = peopleImportCountsSchema.extend({
   id: z.string(),
-  source: z.enum(["linkedin", "apollo", "manual"]),
-  fileName: z.string(),
   importMode: peopleImportModeSchema,
-  totalRows: z.number().int().nonnegative(),
-  insertedRows: z.number().int().nonnegative(),
-  updatedRows: z.number().int().nonnegative(),
-  unchangedRows: z.number().int().nonnegative(),
-  reactivatedRows: z.number().int().nonnegative(),
-  duplicateRows: z.number().int().nonnegative(),
-  deactivatedRows: z.number().int().nonnegative(),
-  invalidRows: z.number().int().nonnegative(),
-  unmatchedCompanyRows: z.number().int().nonnegative(),
   startedAt: z.iso.datetime(),
   completedAt: nullableIsoDateSchema,
   status: z.enum(["in_progress", "completed", "failed"]),

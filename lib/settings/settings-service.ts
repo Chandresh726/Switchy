@@ -1,10 +1,8 @@
-import { eq, inArray } from "drizzle-orm";
-import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import { eq } from "drizzle-orm";
 import cron from "node-cron";
 
 import { isReasoningEffort } from "@/lib/ai/providers/types";
 import { db } from "@/lib/db";
-import type * as databaseSchema from "@/lib/db/schema";
 import { settings } from "@/lib/db/schema";
 import { ValidationError } from "@/lib/errors";
 import { SCRAPER_SETTINGS } from "@/lib/scraper/settings/definitions";
@@ -335,20 +333,6 @@ export async function upsertSettings(updates: ParsedSettingUpdate[]): Promise<vo
       }).run();
     }
   }, { behavior: "immediate" });
-}
-
-const DEPRECATED_MATCHING_PREFERENCE_KEYS = [
-  "matcher_accepted_location_types",
-  "matcher_accepted_employment_types",
-] as const;
-
-export async function removeDeprecatedMatchingPreferenceSettings(
-  database: BetterSQLite3Database<typeof databaseSchema> = db
-): Promise<void> {
-  await database.delete(settings).where(inArray(
-    settings.key,
-    [...DEPRECATED_MATCHING_PREFERENCE_KEYS]
-  ));
 }
 
 export async function getSettingsWithDefaults(): Promise<Record<SettingKey, string>> {

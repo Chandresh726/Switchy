@@ -6,6 +6,7 @@ import { containsHtml, decodeHtmlEntities, processDescription } from "@/lib/jobs
 import { createScraperError, parseEmploymentType, parseExternalItems, parseExternalPayload } from "@/lib/scraper/types";
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
 import type { ApiScraperConfig, ScrapeOptions, ScrapedJob, ScraperResult } from "../core/types";
+import { parseSourceDate } from "./shared/source-fields";
 
 type MynextHireJob = {
   reqId: number;
@@ -139,7 +140,7 @@ export class MynextHireScraper extends AbstractApiScraper<MynextHireConfig> {
       descriptionFormat: processedDescription.format,
       employmentType: parseEmploymentType(job.employmentType),
       salary: this.resolveSalary(job),
-      postedDate: job.approvedOn ? new Date(job.approvedOn) : undefined,
+      postedDate: parseSourceDate(job.approvedOn),
     };
   }
 

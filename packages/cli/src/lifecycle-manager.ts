@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-import { readdir, rename } from "node:fs/promises";
 import path from "node:path";
 
 import { reconcileRuntime } from "./controller.js";
@@ -41,7 +39,6 @@ export async function configureLifecycle(paths: SwitchyPaths, changes: Partial<L
 
 export async function lifecycleTick(login = false): Promise<boolean> {
   const paths = getSwitchyPaths();
-  const files = lifecycleFiles(paths);
   await ensureSwitchyDirectories(paths);
   if (login) {
     if (!(await readPreferences(paths)).startAtLogin) return false;
@@ -56,13 +53,9 @@ export async function lifecycleTick(login = false): Promise<boolean> {
     await openCommand().catch((error) => console.warn("Switchy could not open the browser at sign-in:", error));
   }
   const queued = await nextUpdateRequest(paths);
-  // Consume the legacy mailbox by renaming it first. A later writer cannot be
-  // erased when this request is acknowledged.
-  const legacy = queued ? null : await takeLegacyRequest(files.request);
-  const request = queued?.request ?? legacy?.request ?? null;
+  const request = queued?.request ?? null;
   const acknowledge = async () => {
-    const file = queued?.file ?? legacy?.file;
-    if (file) await removeFile(file);
+    if (queued?.file) await removeFile(queued.file);
   };
   const state = await readUpdateState(paths);
   const lastCheckedAt = state.lastCheckedAt ? Date.parse(state.lastCheckedAt) : NaN;
@@ -99,18 +92,4 @@ export async function lifecycleTick(login = false): Promise<boolean> {
     if (request) await acknowledge();
   }
   return true;
-}
-
-async function takeLegacyRequest(file: string) {
-  const pending = (await readdir(path.dirname(file))).filter((name) => name.startsWith(`${path.basename(file)}.`) && name.endsWith(".claimed")).sort()[0];
-  if (pending) {
-    const claimed = path.join(path.dirname(file), pending);
-    return { file: claimed, request: await readJsonFile<{ action: "check" | "download" | "install"; version?: string }>(claimed) };
-  }
-  const claimed = `${file}.${randomUUID()}.claimed`;
-  try { await rename(file, claimed); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-  return { file: claimed, request: await readJsonFile<{ action: "check" | "download" | "install"; version?: string }>(claimed) };
 }

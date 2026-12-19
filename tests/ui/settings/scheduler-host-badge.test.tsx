@@ -1,25 +1,18 @@
-import type { PropsWithChildren } from "react";
-
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 import { SchedulerHostBadge } from "@/components/settings/scheduler-host-badge";
 
 function renderBadge(host: Record<string, unknown>) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({
     serverAgentSupported: true,
     serverAgentLoaded: null,
     tickAgentLoaded: null,
     ...host,
   })));
-  const wrapper = ({ children }: PropsWithChildren) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  );
-  render(<SchedulerHostBadge />, { wrapper });
+  renderWithQueryClient(<SchedulerHostBadge />);
 }
 
 describe("SchedulerHostBadge", () => {

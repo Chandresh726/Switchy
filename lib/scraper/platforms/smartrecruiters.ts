@@ -17,13 +17,14 @@ import {
   type SeniorityLevel,
 } from "@/lib/scraper/types";
 
-import { sourceCountryHint } from "./shared/source-fields";
+import { parseSourceDate, sourceCountryHint } from "./shared/source-fields";
 import { countryCode, type ListingQueryOptimizer } from "./shared/query-optimizer";
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
 import {
-  hydrateDetailsInBatches,
+  hydrateJobsInBatches,
   isDeferrableHttpError,
   throwIfRateLimitedOrChallengedResponse,
+  type HydratedJob,
 } from "./shared/detail-hydrator";
 import { selectListingsForHydration } from "./shared/listing-selection";
 
@@ -116,11 +117,6 @@ const SmartRecruitersDetailSchema = SmartRecruitersListingSchema.extend({
 
 type SmartRecruitersListing = z.infer<typeof SmartRecruitersListingSchema>;
 type SmartRecruitersDetail = z.infer<typeof SmartRecruitersDetailSchema>;
-
-interface SmartRecruitersHydratedJob {
-  job: ScrapedJob;
-  failed: boolean;
-}
 
 interface SmartRecruitersListingResult {
   advertisedTotal: number | null;
@@ -221,10 +217,11 @@ export class SmartRecruitersScraper extends AbstractApiScraper<SmartRecruitersCo
         getExternalId: (listing) => this.externalId(identifier, listing.id),
       });
 
-      const hydrated = await hydrateDetailsInBatches<
-        SmartRecruitersListing,
-        SmartRecruitersHydratedJob
-      >({
+      const {
+        jobs,
+        detailFailures,
+        issues: hydrationIssues,
+      } = await hydrateJobsInBatches({
         items: selection.listings,
         initialBatchSize: this.config.detailBatchSize,
         minBatchSize: this.config.detailBatchSize,
@@ -234,13 +231,7 @@ export class SmartRecruitersScraper extends AbstractApiScraper<SmartRecruitersCo
         maxDelayMs: this.config.detailDelayMs,
         fetcher: (listing) => this.fetchAndHydrateJob(identifier, listing),
       });
-
-      let detailFailures = hydrated.failures;
-      const jobs = hydrated.results.map((result) => {
-        if (result.failed) detailFailures += 1;
-        return result.job;
-      });
-      const issues = [...listingResult.issues, ...hydrated.issues];
+      const issues = [...listingResult.issues, ...hydrationIssues];
       if (detailFailures > 0) {
         issues.push(
           createScraperError(
@@ -407,7 +398,7 @@ export class SmartRecruitersScraper extends AbstractApiScraper<SmartRecruitersCo
   private async fetchAndHydrateJob(
     identifier: string,
     listing: SmartRecruitersListing
-  ): Promise<SmartRecruitersHydratedJob> {
+  ): Promise<HydratedJob> {
     const fallback = this.mapJob(identifier, listing);
 
     try {
@@ -464,7 +455,7 @@ export class SmartRecruitersScraper extends AbstractApiScraper<SmartRecruitersCo
         source.typeOfEmployment?.label ?? source.type?.label ?? undefined
       ),
       seniorityLevel: this.seniorityFrom(source.experienceLevel?.label ?? undefined),
-      postedDate: this.dateFrom(source.releasedDate ?? listing.releasedDate),
+      postedDate: parseSourceDate(source.releasedDate ?? listing.releasedDate),
       ...description,
     };
   }
@@ -540,12 +531,6 @@ export class SmartRecruitersScraper extends AbstractApiScraper<SmartRecruitersCo
       .map((part) => part?.trim())
       .filter((part): part is string => Boolean(part));
     return parts.length > 0 ? parts.join(", ") : undefined;
-  }
-
-  private dateFrom(value: string | null | undefined): Date | undefined {
-    if (!value) return undefined;
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? undefined : date;
   }
 
   private externalId(identifier: string, postingId: string): string {

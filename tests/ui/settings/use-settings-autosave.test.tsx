@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSettingsAutosave } from "@/components/settings/use-settings-autosave";
+import { createQueryClientWrapper, createTestQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   patchSettings: vi.fn(),
@@ -16,9 +16,6 @@ vi.mock("@/lib/api/clients/settings", () => ({
 vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }));
 
 function setup() {
-  const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false } },
-  });
   return renderHook(
     () => {
       const [edits, setEdits] = useState<{ model?: string }>({});
@@ -32,11 +29,7 @@ function setup() {
       });
       return { edits, setEdits };
     },
-    {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    },
+    { wrapper: createQueryClientWrapper(createTestQueryClient()) },
   );
 }
 

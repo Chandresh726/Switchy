@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
-import { afterEach } from "vitest";
+import { afterEach, vi } from "vitest";
 
 import { migrateLocalDatabase } from "@/lib/db/migrations";
 import * as schema from "@/lib/db/schema";
@@ -45,6 +45,7 @@ function getMigratedTemplateBuffer(migrationsFolder: string): Buffer {
 export function createSqliteTestHarness(prefix: string) {
   const connections: Database.Database[] = [];
   const directories: string[] = [];
+  let mockedDb = false;
 
   const openConnection = (
     databasePath: string,
@@ -80,12 +81,24 @@ export function createSqliteTestHarness(prefix: string) {
     return { ...opened, path };
   };
 
+  const createMockedDatabase = (options: SqliteDatabaseOptions = {}) => {
+    const created = createDatabase(options);
+    vi.doMock("@/lib/db", () => ({ db: created.database }));
+    mockedDb = true;
+    return created;
+  };
+
   afterEach(() => {
+    if (mockedDb) {
+      mockedDb = false;
+      vi.doUnmock("@/lib/db");
+      vi.resetModules();
+    }
     for (const connection of connections.splice(0)) connection.close();
     for (const directory of directories.splice(0)) {
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  return { connect, createDatabase };
+  return { connect, createDatabase, createMockedDatabase };
 }

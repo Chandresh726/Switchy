@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConflictError, NotFoundError } from "@/lib/api";
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const services = vi.hoisted(() => ({
   archivePerson: vi.fn(),
@@ -29,17 +30,8 @@ import { DELETE as purgePerson } from "@/app/api/people/[id]/purge/route";
 import { POST as restorePerson } from "@/app/api/people/[id]/restore/route";
 import { POST as splitSource } from "@/app/api/people/[id]/sources/[sourceRecordId]/split/route";
 
-function request(path: string, method = "GET", body?: unknown, marked = true) {
-  return new NextRequest(`http://localhost${path}`, {
-    method,
-    headers: {
-      origin: "http://localhost",
-      ...(marked ? { "x-switchy-request": "true" } : {}),
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
+const request = (path: string, method = "GET", body?: unknown) =>
+  createAuthenticatedRequest(path, { method, ...(body === undefined ? {} : { body }) });
 
 const personContext = { params: Promise.resolve({ id: "7" }) };
 
@@ -119,7 +111,10 @@ describe("people management routes", () => {
 
   it("requires request-integrity headers for every mutation", async () => {
     const response = await restorePerson(
-      request("/api/people/7/restore", "POST", undefined, false),
+      new NextRequest("http://localhost/api/people/7/restore", {
+        method: "POST",
+        headers: { origin: "http://localhost" },
+      }),
       personContext
     );
     expect(response.status).toBe(403);

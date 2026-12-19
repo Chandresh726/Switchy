@@ -2,6 +2,10 @@ import { load } from "cheerio";
 
 import type { IHttpClient } from "@/lib/scraper/infrastructure/http-client";
 import { throwIfScrapeAborted } from "@/lib/scraper/infrastructure/cancellation";
+import {
+  isDeferrableHttpError,
+  throwIfRateLimitedOrChallengedResponse,
+} from "./detail-hydrator";
 
 interface HtmlPageResult {
   page: number;
@@ -17,6 +21,7 @@ export interface PaginatedHtmlFetchResult {
   truncatedByMaxPages: boolean;
   failedPages: number[];
   firstFailureStatus?: number;
+  firstFailureHeaders?: Headers;
 }
 
 export interface FetchPaginatedHtmlOptions {
@@ -98,6 +103,7 @@ export async function fetchPaginatedHtmlByPageParam(
       truncatedByMaxPages: false,
       failedPages: [1],
       firstFailureStatus: firstResponse.status,
+      firstFailureHeaders: firstResponse.headers,
     };
   }
 
@@ -120,6 +126,11 @@ export async function fetchPaginatedHtmlByPageParam(
       });
 
       if (!response.ok) {
+        throwIfRateLimitedOrChallengedResponse(
+          response,
+          response.url || pageUrl,
+          "Paginated HTML request was rate limited"
+        );
         failedPages.push(page);
         continue;
       }
@@ -140,6 +151,7 @@ export async function fetchPaginatedHtmlByPageParam(
       truncatedByMaxPages ||= Boolean(maxPages && discoveredTotal > maxPages);
     } catch (error) {
       throwIfScrapeAborted(error);
+      if (isDeferrableHttpError(error)) throw error;
       failedPages.push(page);
     }
   }

@@ -19,6 +19,10 @@ export const apiErrorEnvelopeSchema = z.object({
 });
 
 export const positiveIntegerIdSchema = z.coerce.number().int().positive();
+export const numericIdParamsSchema = z.object({ id: positiveIntegerIdSchema });
+export const stringIdParamsSchema = z.object({ id: z.string().trim().min(1).max(200) });
+export const nullableIsoDateSchema = z.iso.datetime().nullable();
+export const booleanStringSchema = z.enum(["true", "false"]);
 export const successSchema = z.object({ success: z.boolean() });
 export const paginationOffsetSchema = z.coerce.number().int().nonnegative().max(1_000_000).default(0);
 export const paginationLimitSchema = (max: number, defaultValue: number) =>

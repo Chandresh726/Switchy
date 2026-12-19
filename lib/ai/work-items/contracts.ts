@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import type { NewAIWorkItem, NewMatchSession } from "@/lib/db/schema";
 
-export const MatchWorkPayloadSchema = z.object({
+const MatchWorkPayloadSchema = z.object({
   jobIds: z.array(z.number().int().positive()).min(1).max(100_000)
     .transform((values) => Array.from(new Set(values))),
   triggerSource: z.enum([

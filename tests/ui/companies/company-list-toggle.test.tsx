@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useQuery } from "@tanstack/react-query";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CompanyList } from "@/components/companies/company-list";
@@ -8,6 +8,7 @@ import {
   type Company,
 } from "@/lib/api/contracts/companies";
 import { queryKeys } from "@/lib/query-keys";
+import { createTestQueryClient, renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   patchCompany: vi.fn(),
@@ -78,21 +79,9 @@ function CompanyListHarness() {
 }
 
 function renderCompanyList() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false, staleTime: Infinity },
-    },
-  });
+  const queryClient = createTestQueryClient({ staleTime: Infinity });
   queryClient.setQueryData(queryKeys.companies.list(), companies);
-
-  render(
-    <QueryClientProvider client={queryClient}>
-      <CompanyListHarness />
-    </QueryClientProvider>
-  );
-
-  return queryClient;
+  return renderWithQueryClient(<CompanyListHarness />, queryClient).queryClient;
 }
 
 describe("CompanyList active toggles", () => {

@@ -1,6 +1,6 @@
-import type { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   assertAppRequest: vi.fn(),
@@ -24,13 +24,8 @@ vi.mock("@/lib/scraper/maintenance", () => ({
 
 import { DELETE, PATCH } from "@/app/api/companies/bulk/route";
 
-function createJsonRequest(body: Record<string, unknown>): NextRequest {
-  return new Request("http://localhost/api/companies/bulk", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  }) as NextRequest;
-}
+const createJsonRequest = (body: Record<string, unknown>) =>
+  createAuthenticatedRequest("/api/companies/bulk", { method: "POST", body });
 
 describe("companies bulk route", () => {
   beforeEach(() => {

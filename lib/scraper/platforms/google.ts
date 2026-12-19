@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { containsHtml, processDescription } from "@/lib/jobs/description-processor";
 import type { IHttpClient } from "@/lib/scraper/infrastructure/http-client";
+import { HttpError } from "@/lib/scraper/infrastructure/http-error";
 import {
   parseExternalPayload,
   type ScraperResult,
@@ -14,8 +15,9 @@ import {
 
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
 import {
-  hydrateDetailsInBatches,
+  hydrateJobsInBatches,
   throwIfRateLimitedOrChallengedResponse,
+  type HydratedJob,
 } from "./shared/detail-hydrator";
 import { fetchPaginatedHtmlByPageParam, resolveUrl } from "./shared/html-pagination";
 import { queryScope } from "./shared/query-optimizer";
@@ -33,11 +35,6 @@ interface GoogleListingJob {
 interface GoogleJobPostingJsonLd {
   description?: string;
   title?: string;
-}
-
-interface GoogleHydratedJob {
-  job: ScrapedJob;
-  failed: boolean;
 }
 
 const GoogleListingSchema = z
@@ -105,7 +102,14 @@ export class GoogleScraper extends AbstractApiScraper<GoogleConfig> {
       if (pagedResult.pages.length === 0) {
         const message = "Failed to fetch Google Careers listing pages.";
         return pagedResult.firstFailureStatus
-          ? this.failureForHttpStatus(pagedResult.firstFailureStatus, message)
+          ? this.failureFromUnknown(
+              new HttpError(
+                pagedResult.firstFailureStatus,
+                message,
+                listingUrl,
+                pagedResult.firstFailureHeaders
+              )
+            )
           : this.failure("network_error", message);
       }
 
@@ -182,21 +186,18 @@ export class GoogleScraper extends AbstractApiScraper<GoogleConfig> {
         };
       }
 
-      const hydrated = await hydrateDetailsInBatches<GoogleListingJob, GoogleHydratedJob>({
+      const {
+        jobs: scrapedJobs,
+        detailFailures,
+        issues,
+      } = await hydrateJobsInBatches({
         items: jobsToFetch,
         initialBatchSize: this.config.detailBatchSize,
         initialDelayMs: this.config.detailDelayMs,
         fetcher: async (job) => this.fetchAndHydrateJob(job),
       });
 
-      let detailFailures = hydrated.failures;
-      const scrapedJobs = hydrated.results.map((result) => {
-        if (result.failed) detailFailures++;
-        return result.job;
-      });
-
       const outcome = detailFailures > 0 || !listingIsComplete ? "partial" : "success";
-      const issues = [...hydrated.issues];
       if (outcome === "partial") {
         issues.push({ code: "network_error", message: `Google scrape incomplete: listing completeness=${listingIsComplete}; ${detailFailures} detail requests failed.`, retryable: true });
       }
@@ -370,7 +371,7 @@ export class GoogleScraper extends AbstractApiScraper<GoogleConfig> {
     return undefined;
   }
 
-  private async fetchAndHydrateJob(listing: GoogleListingJob): Promise<GoogleHydratedJob> {
+  private async fetchAndHydrateJob(listing: GoogleListingJob): Promise<HydratedJob> {
     const fallback = this.mapListingToJob(listing);
 
     const response = await this.fetchResponse(listing.url, {

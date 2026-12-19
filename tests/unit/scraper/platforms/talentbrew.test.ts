@@ -143,12 +143,21 @@ describe("TalentBrewScraper", () => {
   ])("classifies an initial %i response as %s", async (status, code) => {
     const scraper = new TalentBrewScraper(
       createHttpClientStub({
-        fetch: vi.fn(async () => new Response("error", { status })),
+        fetch: vi.fn(async () =>
+          new Response("error", {
+            status,
+            headers: status === 429 ? { "Retry-After": "17" } : undefined,
+          })
+        ),
       })
     );
     await expect(scraper.scrape("https://jobs.intuit.com/search-jobs")).resolves.toMatchObject({
       outcome: "error",
-      error: { code, statusCode: status },
+      error: {
+        code,
+        statusCode: status,
+        ...(status === 429 ? { retryAfterMs: 17_000 } : {}),
+      },
     });
   });
 });

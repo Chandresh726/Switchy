@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { runWithScrapeSignal } from "@/lib/scraper/infrastructure/cancellation";
 import { PhenomScraper } from "@/lib/scraper/platforms/phenom";
 import { createHttpClientStub } from "@test/helpers/scraper-clients";
 
@@ -246,17 +247,200 @@ describe("PhenomScraper", () => {
     });
   });
 
-  it("classifies an unavailable initial board", async () => {
+  it("classifies an unavailable initial board and preserves Retry-After", async () => {
     const scraper = new PhenomScraper(
       createHttpClientStub({
-        fetch: vi.fn(async () => new Response("busy", { status: 429 })),
+        fetch: vi.fn(
+          async () =>
+            new Response("busy", { status: 429, headers: { "Retry-After": "25" } })
+        ),
       })
     );
     await expect(
       scraper.scrape("https://jobs.ebayinc.com/us/en/search-results")
     ).resolves.toMatchObject({
       outcome: "error",
-      error: { code: "rate_limited", retryable: true },
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 25_000,
+        retryable: true,
+      },
+    });
+  });
+
+  it("paginates sequentially with bounded in-flight requests and preserves order", async () => {
+    let activeRequests = 0;
+    let maxActiveRequests = 0;
+    const requestedOffsets: number[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      activeRequests += 1;
+      maxActiveRequests = Math.max(maxActiveRequests, activeRequests);
+      await Promise.resolve();
+      const offset = Number(new URL(url).searchParams.get("from") ?? 0);
+      requestedOffsets.push(offset);
+      const pageItems =
+        offset === 0
+          ? [staticListing("R1"), staticListing("R2")]
+          : offset === 2
+            ? [staticListing("R3"), staticListing("R4")]
+            : [staticListing("R5")];
+      activeRequests -= 1;
+      return new Response(ddoHtml(searchPayload(pageItems, 5, 2)));
+    });
+    const scraper = new PhenomScraper(createHttpClientStub({ fetch: fetchMock }), {
+      detailDelayMs: 0,
+    });
+
+    const result = await scraper.scrape("https://jobs.ebayinc.com/us/en/search-results", {
+      existingExternalIds: new Set([
+        "phenom-EBAEBAUS-R1",
+        "phenom-EBAEBAUS-R2",
+        "phenom-EBAEBAUS-R3",
+        "phenom-EBAEBAUS-R4",
+        "phenom-EBAEBAUS-R5",
+      ]),
+    });
+
+    expect(maxActiveRequests).toBe(1);
+    expect(requestedOffsets).toEqual([0, 2, 4]);
+    expect(result).toMatchObject({
+      outcome: "success",
+      listingCompleteness: "complete",
+      totalListings: 5,
+      openExternalIds: [
+        "phenom-EBAEBAUS-R1",
+        "phenom-EBAEBAUS-R2",
+        "phenom-EBAEBAUS-R3",
+        "phenom-EBAEBAUS-R4",
+        "phenom-EBAEBAUS-R5",
+      ],
+    });
+  });
+
+  it("stops pagination promptly on later-page 429 and carries Retry-After", async () => {
+    const requestedOffsets: number[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      const offset = Number(new URL(url).searchParams.get("from") ?? 0);
+      requestedOffsets.push(offset);
+      if (offset === 0) {
+        return new Response(
+          ddoHtml(searchPayload([staticListing("R1"), staticListing("R2")], 6, 2))
+        );
+      }
+      return new Response("Too Many Requests", {
+        status: 429,
+        headers: { "Retry-After": "40" },
+      });
+    });
+    const scraper = new PhenomScraper(createHttpClientStub({ fetch: fetchMock }), {
+      detailDelayMs: 0,
+    });
+
+    const result = await scraper.scrape("https://jobs.ebayinc.com/us/en/search-results");
+
+    expect(result).toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 40_000,
+        retryable: true,
+      },
+    });
+    expect(requestedOffsets).toEqual([0, 2]);
+  });
+
+  it("stops pagination promptly on later-page browser challenge and abort", async () => {
+    const challengeOffsets: number[] = [];
+    const challengeScraper = new PhenomScraper(
+      createHttpClientStub({
+        fetch: vi.fn(async (url: string) => {
+          const offset = Number(new URL(url).searchParams.get("from") ?? 0);
+          challengeOffsets.push(offset);
+          if (offset === 0) {
+            return new Response(
+              ddoHtml(searchPayload([staticListing("R1"), staticListing("R2")], 6, 2))
+            );
+          }
+          return new Response("challenge", {
+            status: 403,
+            headers: { "cf-mitigated": "challenge" },
+          });
+        }),
+      }),
+      { detailDelayMs: 0 }
+    );
+
+    await expect(
+      challengeScraper.scrape("https://jobs.ebayinc.com/us/en/search-results")
+    ).resolves.toMatchObject({
+      outcome: "error",
+      error: { code: "browser_challenge", statusCode: 403 },
+    });
+    expect(challengeOffsets).toEqual([0, 2]);
+
+    const controller = new AbortController();
+    const abortOffsets: number[] = [];
+    const abortScraper = new PhenomScraper(
+      createHttpClientStub({
+        fetch: vi.fn(async (url: string) => {
+          const offset = Number(new URL(url).searchParams.get("from") ?? 0);
+          abortOffsets.push(offset);
+          if (offset === 0) {
+            return new Response(
+              ddoHtml(searchPayload([staticListing("R1"), staticListing("R2")], 6, 2))
+            );
+          }
+          controller.abort(new DOMException("cancelled", "AbortError"));
+          throw new DOMException("cancelled", "AbortError");
+        }),
+      }),
+      { detailDelayMs: 0 }
+    );
+
+    const abortResult = await runWithScrapeSignal(controller.signal, () =>
+      abortScraper.scrape("https://jobs.ebayinc.com/us/en/search-results")
+    );
+    expect(abortResult).toMatchObject({
+      outcome: "error",
+      error: { code: "cancelled" },
+    });
+    expect(abortOffsets).toEqual([0, 2]);
+  });
+
+  it("retains partial listings when a non-deferrable later page fails", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      const offset = Number(new URL(url).searchParams.get("from") ?? 0);
+      if (offset === 2) return new Response("unavailable", { status: 503 });
+      if (offset === 4) {
+        return new Response(ddoHtml(searchPayload([staticListing("R5")], 5, 2)));
+      }
+      return new Response(
+        ddoHtml(searchPayload([staticListing("R1"), staticListing("R2")], 5, 2))
+      );
+    });
+    const scraper = new PhenomScraper(createHttpClientStub({ fetch: fetchMock }), {
+      detailDelayMs: 0,
+    });
+
+    const result = await scraper.scrape("https://jobs.ebayinc.com/us/en/search-results", {
+      existingExternalIds: new Set([
+        "phenom-EBAEBAUS-R1",
+        "phenom-EBAEBAUS-R2",
+        "phenom-EBAEBAUS-R5",
+      ]),
+    });
+
+    expect(result).toMatchObject({
+      outcome: "partial",
+      listingCompleteness: "partial",
+      totalListings: 3,
+      openExternalIds: [
+        "phenom-EBAEBAUS-R1",
+        "phenom-EBAEBAUS-R2",
+        "phenom-EBAEBAUS-R5",
+      ],
     });
   });
   it("reloads a null search bootstrap once and never treats it as an empty board", async () => {

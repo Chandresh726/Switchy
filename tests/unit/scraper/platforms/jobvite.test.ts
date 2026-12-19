@@ -320,4 +320,28 @@ describe("JobviteScraper", () => {
     });
   });
 
+  it("preserves Retry-After on initial listing 429", async () => {
+    const scraper = new JobviteScraper(
+      createHttpClientStub({
+        fetch: vi.fn(
+          async () =>
+            new Response("Too Many Requests", {
+              status: 429,
+              headers: { "Retry-After": "19" },
+            })
+        ),
+      }),
+      { detailDelayMs: 0, unavailableRetryDelayMs: 0 }
+    );
+    await expect(scraper.scrape("https://jobs.jobvite.com/acme/jobs")).resolves.toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 19_000,
+        retryable: true,
+      },
+    });
+  });
+
 });

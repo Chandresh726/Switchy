@@ -30,7 +30,6 @@ function markSubsystemsReady(health: HealthModule): void {
   health.setSchedulerInitialization("ready");
   health.setScrapeQueueRecovery("ready");
   health.setMatcherDispatchRecovery("ready");
-  health.setLegacyMatchImportRecovery("ready");
 }
 
 afterEach(() => {
@@ -124,34 +123,20 @@ describe("local runtime health", () => {
     });
   });
 
-  it.each([
-    {
-      name: "recovers readiness after a transient subsystem recovery failure",
-      fail: (h: HealthModule) => h.setScrapeQueueRecovery("failed"),
-      recover: (h: HealthModule) => h.setScrapeQueueRecovery("ready"),
-    },
-    {
-      name: "does not hide a failed legacy import behind a successful matcher dispatch",
-      fail: (h: HealthModule) => {
-        h.setLegacyMatchImportRecovery("failed");
-        h.setMatcherDispatchRecovery("ready");
-      },
-      recover: (h: HealthModule) => h.setLegacyMatchImportRecovery("ready"),
-    },
-  ])("$name", async ({ fail, recover }) => {
+  it("recovers readiness after a transient subsystem recovery failure", async () => {
     const { database } = harness.createDatabase();
     vi.doMock("@/lib/db", () => ({ db: database }));
     const health = await import("@/lib/runtime/health");
     health.resetRuntimeHealthForTests();
     markSubsystemsReady(health);
-    fail(health);
+    health.setScrapeQueueRecovery("failed");
 
     expect(await health.getReadinessHealth()).toMatchObject({
       ready: false,
       queueRecovery: "failed",
     });
 
-    recover(health);
+    health.setScrapeQueueRecovery("ready");
     expect(await health.getReadinessHealth()).toMatchObject({
       ready: true,
       queueRecovery: "ready",

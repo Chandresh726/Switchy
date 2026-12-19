@@ -9,7 +9,6 @@ import {
   matchLogs,
   matchSessionJobs,
   matchSessions,
-  scrapeMatchOutbox,
   scrapingLogs,
   type AIWorkItem,
 } from "@/lib/db/schema";
@@ -571,10 +570,8 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         .from(matchSessions)
         .leftJoin(aiWorkItems, and(eq(aiWorkItems.matchSessionId, matchSessions.id),
           eq(aiWorkItems.workType, "match_jobs"), inArray(aiWorkItems.status, ["queued", "running"])))
-        .leftJoin(scrapeMatchOutbox, and(eq(scrapeMatchOutbox.id, matchSessions.id),
-          inArray(scrapeMatchOutbox.status, ["pending", "running"])))
         .where(and(inArray(matchSessions.status, ["queued", "in_progress"]),
-          isNull(aiWorkItems.id), isNull(scrapeMatchOutbox.id))).all();
+          isNull(aiWorkItems.id))).all();
       for (const session of orphaned) {
         const checkpoint = summarizeCheckpoints(tx.select({ jobId: matchLogs.jobId, status: matchLogs.status })
           .from(matchLogs).where(eq(matchLogs.sessionId, session.id)).all());

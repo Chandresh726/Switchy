@@ -15,17 +15,14 @@ import { AIUsageOverview } from "@/components/history/ai-usage-overview";
 import { ResumeHistoryCard } from "@/components/history/resume-history-card";
 import { RESUME_HISTORY_POLL_INTERVAL_MS } from "@/components/history/resume-history-state";
 import { OverviewCard } from "@/components/history/shared/overview-card";
+import { SessionGroups } from "@/components/history/shared/session-groups";
 import { ApiErrorState } from "@/components/ui/api-error-state";
 import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
 import { getResumeHistoryList } from "@/lib/api/clients/history";
 import { useHistoryPagination } from "@/lib/hooks/use-history-pagination";
 import { queryKeys } from "@/lib/query-keys";
-import {
-  formatDurationMs,
-  formatRelativeTime,
-  groupSessionsByDate,
-} from "@/lib/utils/format";
+import { formatDurationMs, formatRelativeTime } from "@/lib/utils/format";
 
 export function ResumeHistoryTab() {
   const { data, isLoading, error, refetch, totalCount, showPagination, paginationProps } = useHistoryPagination({
@@ -85,11 +82,11 @@ export function ResumeHistoryTab() {
 
   // Date grouping is shared with the other history tabs, which key off session
   // timestamps rather than a single created-at field.
-  const groupedEntries = groupSessionsByDate(entries.map((entry) => ({
+  const sessionEntries = entries.map((entry) => ({
     ...entry,
     startedAt: entry.createdAt ? new Date(entry.createdAt) : null,
     completedAt: null,
-  })));
+  }));
   const lastUploadAt = stats?.lastUploadAt ? new Date(stats.lastUploadAt) : null;
 
   return (
@@ -135,18 +132,10 @@ export function ResumeHistoryTab() {
         </div>
       ) : null}
 
-      {Array.from(groupedEntries.entries()).map(([date, dateEntries]) => (
-        <div key={date} className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-          <h3 className="sticky top-0 z-10 mb-3 border-b border-border/60 bg-background/95 py-2 text-xs font-medium uppercase tracking-wider text-muted-foreground backdrop-blur-sm supports-backdrop-filter:bg-background/80">
-            {date}
-          </h3>
-          <div className="space-y-3">
-            {dateEntries.map((entry) => (
-              <ResumeHistoryCard key={entry.id} entry={entry} />
-            ))}
-          </div>
-        </div>
-      ))}
+      <SessionGroups
+        sessions={sessionEntries}
+        renderSession={(entry) => <ResumeHistoryCard key={entry.id} entry={entry} />}
+      />
 
       {showPagination ? (
         <Pagination

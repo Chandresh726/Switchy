@@ -20,7 +20,6 @@ import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 const harness = createSqliteTestHarness("switchy-application-services-");
 
 afterEach(() => {
-  vi.doUnmock("@/lib/db");
   vi.doUnmock("@/lib/ai/matcher/profile-rematch");
   vi.doUnmock("@/lib/ai/matcher/presentation");
   vi.doUnmock("@/lib/people/sync");
@@ -30,8 +29,7 @@ afterEach(() => {
 
 describe("backend application services", () => {
   it("owns job status transitions and missing-resource behavior", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue(null),
@@ -65,8 +63,7 @@ describe("backend application services", () => {
   });
 
   it("keeps 5,000-job list reads bounded, stable, and free of descriptions", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue(null),
@@ -115,9 +112,8 @@ describe("backend application services", () => {
   });
 
   it("owns company import, read, update, and delete semantics", async () => {
-    const { database } = harness.createDatabase();
+    harness.createMockedDatabase();
     const deleteCompanies = vi.fn().mockResolvedValue({ deletedCompanies: 1, deletedJobs: 0 });
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/people/sync", () => ({ refreshUnmatchedCompanyMappings: vi.fn() }));
     vi.doMock("@/lib/scraper/maintenance", () => ({
       getLocalDataMaintenanceService: () => ({ deleteCompanies }),
@@ -135,8 +131,7 @@ describe("backend application services", () => {
   });
 
   it("requires a SmartRecruiters identifier for a branded careers URL", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    harness.createMockedDatabase();
     vi.doMock("@/lib/people/sync", () => ({ refreshUnmatchedCompanyMappings: vi.fn() }));
     const service = await import("@/lib/application/companies-service");
     const context = { requestId: "smartrecruiters-company-test" };
@@ -159,8 +154,7 @@ describe("backend application services", () => {
   });
 
   it("normalizes retried company imports and rejects duplicate syncs without partial writes", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/people/sync", () => ({ refreshUnmatchedCompanyMappings: vi.fn() }));
     const service = await import("@/lib/application/companies-service");
     const context = { requestId: "company-atomic-test" };
@@ -189,12 +183,11 @@ describe("backend application services", () => {
   });
 
   it("rolls back company synchronization when a database conflict occurs", async () => {
-    const { database } = harness.createDatabase();
+    const { database } = harness.createMockedDatabase();
     database.insert(companies).values([
       { name: "First", careersUrl: "https://example.com/careers" },
       { name: "Second", careersUrl: "https://example.com/careers/" },
     ]).run();
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/people/sync", () => ({ refreshUnmatchedCompanyMappings: vi.fn() }));
     const service = await import("@/lib/application/companies-service");
 
@@ -212,9 +205,8 @@ describe("backend application services", () => {
   });
 
   it("owns profile child persistence and rematch scheduling", async () => {
-    const { database } = harness.createDatabase();
+    const { database } = harness.createMockedDatabase();
     const scheduleProfileRematch = vi.fn();
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/ai/matcher/profile-rematch", () => ({ scheduleProfileRematch }));
     const localProfile = database.insert(profile).values({ name: "Local user" }).returning().get();
     const service = await import("@/lib/application/profile-service");
@@ -227,9 +219,8 @@ describe("backend application services", () => {
   });
 
   it("persists parsed education without dates atomically", async () => {
-    const { database } = harness.createDatabase();
+    const { database } = harness.createMockedDatabase();
     const scheduleProfileRematch = vi.fn();
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/ai/matcher/profile-rematch", () => ({ scheduleProfileRematch }));
     const localProfile = database.insert(profile).values({ name: "Local user" }).returning().get();
     const service = await import("@/lib/application/profile-service");
@@ -247,9 +238,8 @@ describe("backend application services", () => {
   });
 
   it("applies resume sections idempotently without creating duplicate profile records", async () => {
-    const { database } = harness.createDatabase();
+    const { database } = harness.createMockedDatabase();
     const scheduleProfileRematch = vi.fn();
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/ai/matcher/profile-rematch", () => ({ scheduleProfileRematch }));
     const localProfile = database.insert(profile).values({ name: "Local user" }).returning().get();
     const service = await import("@/lib/application/profile-service");
@@ -311,9 +301,8 @@ describe("backend application services", () => {
   });
 
   it("converges concurrent initial profile saves on the local singleton", async () => {
-    const { database } = harness.createDatabase();
+    const { database } = harness.createMockedDatabase();
     const scheduleProfileRematch = vi.fn().mockResolvedValue(undefined);
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/ai/matcher/profile-rematch", () => ({ scheduleProfileRematch }));
     const service = await import("@/lib/application/profile-service");
 
@@ -332,9 +321,8 @@ describe("backend application services", () => {
   });
 
   it("validates mapped companies and owns person mutations", async () => {
-    const { database } = harness.createDatabase();
+    const { database } = harness.createMockedDatabase();
     const createManualPerson = vi.fn().mockResolvedValue({ id: 77, fullName: "Ada Lovelace" });
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/people/sync", () => ({ createManualPerson, getPeopleList: vi.fn() }));
     const company = database.insert(companies).values({ name: "Acme", careersUrl: "https://example.com/careers" }).returning().get();
     const person = database.insert(people).values({

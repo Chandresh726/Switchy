@@ -11,15 +11,13 @@ const harness = createSqliteTestHarness("switchy-company-people-insights-");
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.doUnmock("@/lib/db");
   vi.doUnmock("@/lib/ai/matcher/presentation");
   vi.resetModules();
 });
 
 describe("company and people insights", () => {
   it("exposes existing people facts and truthful company job aggregates", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue(null),
@@ -165,8 +163,7 @@ describe("company and people insights", () => {
   });
 
   it("returns authoritative top matches beyond the newest 50 display jobs", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
       ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue(null),

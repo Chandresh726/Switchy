@@ -160,72 +160,57 @@ export async function purgePerson(id: number) {
   return { deletedId: deleted.id };
 }
 
+const DUPLICATE_IDENTITY_COLUMNS = [
+  { kind: "linkedin_url" as const, column: personSourceRecords.profileUrlNormalized },
+  { kind: "email" as const, column: personSourceRecords.emailNormalized },
+];
+
 export async function listPeopleDuplicates(query: PeopleDuplicatesQuery) {
-  const profileGroups = await db.select({
-    identityValue: personSourceRecords.profileUrlNormalized,
-    personCount: sql<number>`count(distinct ${personSourceRecords.personId})`.as("person_count"),
-  }).from(personSourceRecords)
-    .where(isNotNull(personSourceRecords.profileUrlNormalized))
-    .groupBy(personSourceRecords.profileUrlNormalized)
-    .having(sql`count(distinct ${personSourceRecords.personId}) > 1`);
-  const emailGroups = await db.select({
-    identityValue: personSourceRecords.emailNormalized,
-    personCount: sql<number>`count(distinct ${personSourceRecords.personId})`.as("person_count"),
-  }).from(personSourceRecords)
-    .where(isNotNull(personSourceRecords.emailNormalized))
-    .groupBy(personSourceRecords.emailNormalized)
-    .having(sql`count(distinct ${personSourceRecords.personId}) > 1`);
-  const duplicateGroups = [
-    ...profileGroups.map((group) => ({ ...group, identityKind: "linkedin_url" as const })),
-    ...emailGroups.map((group) => ({ ...group, identityKind: "email" as const })),
-  ].filter((group): group is typeof group & { identityValue: string } => Boolean(group.identityValue))
+  const groupLists = await Promise.all(
+    DUPLICATE_IDENTITY_COLUMNS.map(async ({ kind, column }) => {
+      const groups = await db.select({
+        identityValue: column,
+        personCount: sql<number>`count(distinct ${personSourceRecords.personId})`.as("person_count"),
+      }).from(personSourceRecords)
+        .where(isNotNull(column))
+        .groupBy(column)
+        .having(sql`count(distinct ${personSourceRecords.personId}) > 1`);
+      return groups.map((group) => ({ ...group, identityKind: kind }));
+    })
+  );
+  const duplicateGroups = groupLists
+    .flat()
+    .filter((group): group is typeof group & { identityValue: string } => Boolean(group.identityValue))
     .sort((left, right) => (
       left.identityKind.localeCompare(right.identityKind)
       || left.identityValue.localeCompare(right.identityValue)
     ));
   const totalCount = duplicateGroups.length;
   const rows = duplicateGroups.slice(query.offset, query.offset + query.limit);
-  const linkedinValues = rows
-    .filter((row) => row.identityKind === "linkedin_url")
-    .map((row) => row.identityValue);
-  const emailValues = rows
-    .filter((row) => row.identityKind === "email")
-    .map((row) => row.identityValue);
-  const [linkedinSources, emailSources] = await Promise.all([
-    loadSqliteParameterChunks(linkedinValues, (values) =>
-      db.select({
-        identityValue: personSourceRecords.profileUrlNormalized,
-        personId: personSourceRecords.personId,
-      })
-        .from(personSourceRecords)
-        .where(inArray(personSourceRecords.profileUrlNormalized, values))
-    ),
-    loadSqliteParameterChunks(emailValues, (values) =>
-      db.select({
-        identityValue: personSourceRecords.emailNormalized,
-        personId: personSourceRecords.personId,
-      })
-        .from(personSourceRecords)
-        .where(inArray(personSourceRecords.emailNormalized, values))
-    ),
-  ]);
+  const sourcesByKind = await Promise.all(
+    DUPLICATE_IDENTITY_COLUMNS.map(async ({ kind, column }) => {
+      const values = rows
+        .filter((row) => row.identityKind === kind)
+        .map((row) => row.identityValue);
+      const sources = await loadSqliteParameterChunks(values, (chunk) =>
+        db.select({ identityValue: column, personId: personSourceRecords.personId })
+          .from(personSourceRecords)
+          .where(inArray(column, chunk))
+      );
+      return { kind, sources };
+    })
+  );
   const personIdsByKey = new Map<string, Set<number>>();
   const allPersonIds = new Set<number>();
-  for (const source of linkedinSources) {
-    if (!source.identityValue) continue;
-    const key = `linkedin_url:${source.identityValue}`;
-    const ids = personIdsByKey.get(key) ?? new Set<number>();
-    ids.add(source.personId);
-    personIdsByKey.set(key, ids);
-    allPersonIds.add(source.personId);
-  }
-  for (const source of emailSources) {
-    if (!source.identityValue) continue;
-    const key = `email:${source.identityValue}`;
-    const ids = personIdsByKey.get(key) ?? new Set<number>();
-    ids.add(source.personId);
-    personIdsByKey.set(key, ids);
-    allPersonIds.add(source.personId);
+  for (const { kind, sources } of sourcesByKind) {
+    for (const source of sources) {
+      if (!source.identityValue) continue;
+      const key = `${kind}:${source.identityValue}`;
+      const ids = personIdsByKey.get(key) ?? new Set<number>();
+      ids.add(source.personId);
+      personIdsByKey.set(key, ids);
+      allPersonIds.add(source.personId);
+    }
   }
   const duplicatePeopleRows = await loadSqliteParameterChunks([...allPersonIds], (ids) =>
     db.select().from(people).where(inArray(people.id, ids))

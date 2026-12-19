@@ -1,21 +1,20 @@
 import { existsSync } from "node:fs";
-import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import {
   RETAINED_UPDATE_SNAPSHOTS,
   pruneInstallArtifacts,
 } from "../../../packages/cli/src/cleanup";
 import { getSwitchyPaths } from "../../../packages/cli/src/paths";
 
-const temporaryDirectories: string[] = [];
+const tempDirs = createTempDirectoryTracker("switchy-cli-cleanup-");
 
 async function temporaryPaths() {
-  const root = path.join(os.tmpdir(), `switchy-cli-cleanup-${crypto.randomUUID()}`);
-  temporaryDirectories.push(root);
+  const root = await tempDirs.create();
   const paths = getSwitchyPaths(root);
   for (const directory of [
     paths.versions,
@@ -26,14 +25,6 @@ async function temporaryPaths() {
   }
   return paths;
 }
-
-afterEach(async () => {
-  await Promise.all(
-    temporaryDirectories.splice(0).map((directory) =>
-      rm(directory, { recursive: true, force: true })
-    )
-  );
-});
 
 describe("Switchy CLI install cleanup", () => {
   it("keeps only the active and previous runtimes and their archives", async () => {

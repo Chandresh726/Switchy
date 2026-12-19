@@ -6,7 +6,7 @@ const ACTIVE_SESSION_STATUSES = new Set(["queued", "in_progress"]);
 export const MAX_SESSION_POLL_ERROR_COUNT = 3;
 const MAX_SESSION_POLL_BACKOFF_MS = 15_000;
 
-export interface SessionPollingQueryState {
+interface SessionPollingQueryState {
   status?: "pending" | "error" | "success";
 }
 

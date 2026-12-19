@@ -4,35 +4,19 @@ import {
   mkdirSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import { withDirectoryLock } from "../../../packages/cli/src/files";
 import { getSwitchyPaths } from "../../../packages/cli/src/paths";
 import { getRunningProcess } from "../../../packages/cli/src/process-manager";
 
-const temporaryDirectories: string[] = [];
-
-async function temporaryDirectory(): Promise<string> {
-  const directory = path.join(
-    os.tmpdir(),
-    `switchy-cli-files-${crypto.randomUUID()}`
-  );
-  await mkdir(directory, { recursive: true });
-  temporaryDirectories.push(directory);
-  return directory;
-}
-
-afterEach(async () => {
-  await Promise.all(
-    temporaryDirectories.splice(0).map((directory) =>
-      rm(directory, { recursive: true, force: true })
-    )
-  );
-});
+const tempDirs = createTempDirectoryTracker("switchy-cli-files-");
+const temporaryDirectory = () => tempDirs.create();
 
 describe("Switchy CLI local coordination", () => {
   it("serializes operations without treating a long-lived owner as stale", async () => {

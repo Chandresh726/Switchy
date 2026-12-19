@@ -1,8 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NotificationsSection } from "@/components/settings/notifications-section";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   getLifecycleStatus: vi.fn(),
@@ -39,16 +39,8 @@ vi.mock("@/lib/api/clients/settings", () => ({
   patchSettings: mocks.patchSettings,
 }));
 
-function renderNotifications(enabled = false) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <NotificationsSection enabled={enabled} threshold={75} />
-    </QueryClientProvider>
-  );
-}
+const renderNotifications = (enabled = false) =>
+  renderWithQueryClient(<NotificationsSection enabled={enabled} threshold={75} />);
 
 describe("NotificationsSection", () => {
   beforeEach(() => {

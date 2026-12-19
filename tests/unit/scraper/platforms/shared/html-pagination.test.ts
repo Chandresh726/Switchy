@@ -48,9 +48,15 @@ describe("HTML pagination", () => {
     );
   });
 
-  it("returns a typed first-page failure without reading the body", async () => {
+  it("returns a typed first-page failure with headers without reading the body", async () => {
     const httpClient = createHttpClientStub({
-      fetch: vi.fn(async () => htmlResponse("unavailable", 503)),
+      fetch: vi.fn(
+        async () =>
+          new Response("rate limited", {
+            status: 429,
+            headers: { "Content-Type": "text/html", "Retry-After": "30" },
+          })
+      ),
     });
 
     const result = await fetchPaginatedHtmlByPageParam({
@@ -58,24 +64,25 @@ describe("HTML pagination", () => {
       httpClient,
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       pages: [],
       totalPages: 1,
       discoveredTotalPages: 1,
       isComplete: false,
       truncatedByMaxPages: false,
       failedPages: [1],
-      firstFailureStatus: 503,
+      firstFailureStatus: 429,
     });
+    expect(result.firstFailureHeaders?.get("retry-after")).toBe("30");
   });
 
-  it("continues after later HTTP and transport failures and reports partial coverage", async () => {
+  it("continues after later ordinary HTTP and transport failures and reports partial coverage", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
         htmlResponse('<a href="?page=2">2</a><a href="?page=3">3</a>')
       )
-      .mockResolvedValueOnce(htmlResponse("blocked", 429))
+      .mockResolvedValueOnce(htmlResponse("unavailable", 503))
       .mockRejectedValueOnce(new TypeError("network down"));
 
     const result = await fetchPaginatedHtmlByPageParam({
@@ -87,6 +94,55 @@ describe("HTML pagination", () => {
     expect(result.failedPages).toEqual([2, 3]);
     expect(result.isComplete).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("propagates deferrable 429 with Retry-After and browser challenge on later pages without continuing", async () => {
+    const rateLimitedFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        htmlResponse('<a href="?page=2">2</a><a href="?page=3">3</a>')
+      )
+      .mockResolvedValueOnce(
+        new Response("Too Many Requests", {
+          status: 429,
+          headers: { "Retry-After": "45" },
+        })
+      );
+
+    await expect(
+      fetchPaginatedHtmlByPageParam({
+        ...fetchOptions,
+        httpClient: createHttpClientStub({ fetch: rateLimitedFetch }),
+      })
+    ).rejects.toMatchObject({
+      status: 429,
+      isRateLimited: true,
+      retryAfterMs: 45_000,
+    });
+    expect(rateLimitedFetch).toHaveBeenCalledTimes(2);
+
+    const challengeFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        htmlResponse('<a href="?page=2">2</a><a href="?page=3">3</a>')
+      )
+      .mockResolvedValueOnce(
+        new Response("challenge", {
+          status: 403,
+          headers: { "cf-mitigated": "challenge" },
+        })
+      );
+
+    await expect(
+      fetchPaginatedHtmlByPageParam({
+        ...fetchOptions,
+        httpClient: createHttpClientStub({ fetch: challengeFetch }),
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      isBrowserChallenge: true,
+    });
+    expect(challengeFetch).toHaveBeenCalledTimes(2);
   });
 
   it("expands the pending range when a later page reveals another page", async () => {

@@ -8,13 +8,13 @@ import {
   paginationOffsetSchema,
   paginationQuerySchema,
   paginationResponseSchema,
+  stringIdParamsSchema,
+  successSchema,
 } from "./common";
 import { matchJobProgressSchema, matchPhaseProgressSchema } from "./runtime";
 
 export const historyQuerySchema = paginationQuerySchema(100, 50);
-export const historyIdParamsSchema = z.object({
-  id: z.string().trim().min(1).max(200),
-});
+export const historyIdParamsSchema = stringIdParamsSchema;
 const resumeHistoryIdSchema = z.string().trim().min(1).max(300).transform(
   (value, context) => {
     try {
@@ -247,13 +247,12 @@ export const resumeHistoryDetailResponseSchema = z.object({
   parsedData: ResumeDataSchema.nullable(),
 });
 
-export const historyMutationResponseSchema = z.object({ success: z.boolean() }).passthrough();
+export const historyMutationResponseSchema = successSchema.passthrough();
 
 export type MatchHistoryResponse = z.infer<typeof matchHistoryListResponseSchema>;
 export type MatchHistorySession = MatchHistoryResponse["sessions"][number];
 export type MatchHistoryDetailResponse = z.infer<typeof matchHistoryDetailResponseSchema>;
-export type ScrapeHistoryResponse = z.infer<typeof scrapeHistoryListResponseSchema>;
-export type ScrapeHistorySession = ScrapeHistoryResponse["sessions"][number];
+export type ScrapeHistorySession = z.infer<typeof scrapeHistoryListResponseSchema>["sessions"][number];
 export type ScrapeHistoryDetailResponse = z.infer<typeof scrapeHistoryDetailResponseSchema>;
 export type ResumeHistoryResponse = z.infer<typeof resumeHistoryListResponseSchema>;
 export type ResumeHistoryEntry = ResumeHistoryResponse["entries"][number];

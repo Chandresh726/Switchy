@@ -8,7 +8,6 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "audit": "pnpm audit",
     "verify": "pnpm lint && pnpm typecheck && pnpm audit --prod && pnpm build"
   },
   "dependencies": {

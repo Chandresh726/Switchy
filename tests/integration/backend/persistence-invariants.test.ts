@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   companies,
@@ -20,11 +20,6 @@ import { insertJobsWithMatches } from "@test/helpers/match-fixtures";
 
 const harness = createSqliteTestHarness("switchy-persistence-invariants-");
 
-afterEach(() => {
-  vi.doUnmock("@/lib/db");
-  vi.resetModules();
-});
-
 describe("local persistence invariants", () => {
   it("allows preflight on a new empty database before the first migration", () => {
     const { database } = harness.createDatabase({ migrate: false });
@@ -35,8 +30,7 @@ describe("local persistence invariants", () => {
   });
 
   it("rolls back all setting updates when one upsert fails", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const { upsertSettings } = await import("@/lib/settings/settings-service");
 
     await expect(upsertSettings([

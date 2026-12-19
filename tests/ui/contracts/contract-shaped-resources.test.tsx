@@ -1,5 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import PeoplePage from "@/app/(dashboard)/people/page";
@@ -18,6 +17,7 @@ import {
 } from "@/lib/api/contracts/people";
 import { profileResponseSchema } from "@/lib/api/contracts/profile";
 import { APIClientError } from "@/lib/api/errors";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   getCompanies: vi.fn(),
@@ -194,16 +194,6 @@ const profile = profileResponseSchema.parse({
   }],
 });
 
-function renderWithClient(ui: React.ReactNode) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false },
-    },
-  });
-  return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
-}
-
 describe("contract-shaped frontend resources", () => {
   beforeEach(() => {
     mocks.getCompanies.mockResolvedValue(companies);
@@ -237,7 +227,7 @@ describe("contract-shaped frontend resources", () => {
   });
 
   it("renders canonical company list and overview resources", () => {
-    renderWithClient(
+    renderWithQueryClient(
       <>
         <CompanyHeader company={overview.company} />
         <CompanyStats stats={overview.stats} />
@@ -262,7 +252,7 @@ describe("contract-shaped frontend resources", () => {
   });
 
   it("renders a canonical people response without inventing missing values", async () => {
-    renderWithClient(<PeoplePage />);
+    renderWithQueryClient(<PeoplePage />);
 
     expect(await screen.findByText("Contract Person")).toBeTruthy();
     expect(screen.getByText("Engineer")).toBeTruthy();
@@ -271,7 +261,7 @@ describe("contract-shaped frontend resources", () => {
   });
 
   it("renders the complete canonical profile and child resources", async () => {
-    renderWithClient(<ProfilePage />);
+    renderWithQueryClient(<ProfilePage />);
 
     expect(await screen.findByDisplayValue("Contract Profile")).toBeTruthy();
     expect(await screen.findByText("TypeScript")).toBeTruthy();
@@ -301,7 +291,7 @@ describe("contract-shaped frontend resources", () => {
       new APIClientError("People unavailable", 500, "internal_error", undefined, "req-people")
     );
 
-    renderWithClient(<PeoplePage />);
+    renderWithQueryClient(<PeoplePage />);
 
     expect(await screen.findByText("People unavailable")).toBeTruthy();
     expect(screen.getByText("Request ID: req-people")).toBeTruthy();
@@ -313,7 +303,7 @@ describe("contract-shaped frontend resources", () => {
       new APIClientError("Profile unavailable", 500, "internal_error", undefined, "req-profile")
     );
 
-    renderWithClient(<ProfilePage />);
+    renderWithQueryClient(<ProfilePage />);
 
     expect(await screen.findByText("Profile unavailable")).toBeTruthy();
     expect(screen.getByText("Request ID: req-profile")).toBeTruthy();

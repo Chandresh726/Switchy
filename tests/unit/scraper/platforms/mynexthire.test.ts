@@ -116,4 +116,24 @@ describe("MynextHireScraper", () => {
       new Date("2026-07-13T13:53:02.091+0000")
     );
   });
+
+  it("ignores malformed approvedOn values instead of producing Invalid Date", async () => {
+    const postMock = vi.fn(async () => ({
+      reqDetailsBOList: [
+        { reqId: 1, reqTitle: "Malformed Date Role", approvedOn: "not-a-valid-date" },
+        { reqId: 2, reqTitle: "Epoch Date Role", approvedOn: 1710000000000 },
+        { reqId: 3, reqTitle: "Blank Date Role", approvedOn: "" },
+      ],
+    }));
+    const scraper = new MynextHireScraper(
+      createHttpClientStub({ post: postMock as IHttpClient["post"] })
+    );
+
+    const result = await scraper.scrape("https://acme.mynexthire.com/careers");
+
+    expect(result.outcome).toBe("success");
+    expect(result.jobs[0]?.postedDate).toBeUndefined();
+    expect(result.jobs[1]?.postedDate).toEqual(new Date(1710000000000));
+    expect(result.jobs[2]?.postedDate).toBeUndefined();
+  });
 });

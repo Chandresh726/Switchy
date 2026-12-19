@@ -1,3 +1,4 @@
+import { mkdtempSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +21,15 @@ export function createTempDirectoryTracker(prefix: string) {
   return {
     async create(customPrefix = prefix): Promise<string> {
       const directory = await mkdtemp(path.join(os.tmpdir(), customPrefix));
+      directories.push(directory);
+      return directory;
+    },
+    createSync(customPrefix = prefix): string {
+      const directory = mkdtempSync(path.join(os.tmpdir(), customPrefix));
+      directories.push(directory);
+      return directory;
+    },
+    track(directory: string): string {
       directories.push(directory);
       return directory;
     },

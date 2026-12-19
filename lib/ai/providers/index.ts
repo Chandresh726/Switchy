@@ -2,12 +2,32 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createCerebras } from "@ai-sdk/cerebras";
 import { createGoogle } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
+import { createOpenAI } from "@ai-sdk/openai";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 
 import { makeSdkProvider, SDKProviderRegistry } from "./base-provider";
 import { customProvider } from "./custom";
-import { nvidiaProvider } from "./nvidia";
-import { openaiProvider } from "./openai";
 import { openrouterProvider } from "./openrouter";
+
+const NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1";
+
+export const openaiProvider = makeSdkProvider({
+  id: "openai",
+  name: "OpenAI",
+  createClient: (apiKey) => createOpenAI({ apiKey }),
+});
+
+export const nvidiaProvider = makeSdkProvider({
+  id: "nvidia",
+  name: "NVIDIA (NIM)",
+  createClient: (apiKey) =>
+    createOpenAICompatible({
+      name: "nvidia",
+      baseURL: NVIDIA_BASE_URL,
+      apiKey,
+      supportsStructuredOutputs: true,
+    }),
+});
 
 // Create and populate the global provider registry
 export const providerRegistry = new SDKProviderRegistry();
@@ -45,9 +65,7 @@ for (const provider of [
 // Re-export types and classes
 export * from "./types";
 export * from "./base-provider";
-export * from "./openai";
 export * from "./openrouter";
-export * from "./nvidia";
 export * from "./custom";
 export * from "./custom-config";
 export * from "./custom-fetch";

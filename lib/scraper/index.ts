@@ -60,6 +60,7 @@ interface ScrapingModule {
   pipeline: ScrapeCompanyPipeline;
   repository: IScraperRepository;
   settingsProvider: ScrapeSettingsProvider;
+  fetchState: ScrapeFetchStateStore;
   httpClient: IHttpClient;
   browserClient: IBrowserClient;
   registry: ReturnType<typeof createScraperRegistry>;
@@ -99,6 +100,7 @@ function createScrapingModule(config: ScrapingModuleConfig = {}): ScrapingModule
     pipeline,
     repository,
     settingsProvider,
+    fetchState,
     httpClient,
     browserClient,
     registry,
@@ -144,6 +146,7 @@ export function createLocalScrapeQueueService(
       scrapingModule.settingsProvider,
       config.dependencies?.now
     ),
+    fetchState: scrapingModule.fetchState,
     settingsProvider: scrapingModule.settingsProvider,
     runnerConfig: { concurrency: 10, ...runnerConfig },
   });

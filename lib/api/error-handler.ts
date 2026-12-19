@@ -12,6 +12,7 @@ import type {
 } from "./contracts/common";
 import { createApiRequestContext, withRequestIdHeader } from "./request-context";
 import { assertAppRequest } from "./request-guard";
+import { withApiTiming } from "./timing";
 
 export { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 export type IdRouteContext = { params: Promise<{ id: string }> };
@@ -199,30 +200,37 @@ interface ApiRouteOptions {
   fallbackMessage: string;
   fallbackCode: string;
   mutate?: boolean;
+  timed?: boolean;
   status?: number;
   headers?: HeadersInit;
 }
 
-export function apiRoute<TArgs extends [] | [context: unknown]>(
-  handler: (request: NextRequest, ...args: TArgs) => unknown,
+export function apiRoute<
+  TArgs extends [] | [context: unknown] = [],
+  TRequest extends Request = NextRequest,
+>(
+  handler: (request: TRequest, ...args: TArgs) => unknown,
   options: ApiRouteOptions
 ) {
-  return async (request: NextRequest, ...args: TArgs): Promise<NextResponse> => {
-    try {
-      if (options.mutate) assertAppRequest(request);
-      const result = await handler(request, ...args);
-      if (result instanceof NextResponse) return result;
-      return NextResponse.json(result, {
-        ...(options.status !== undefined ? { status: options.status } : {}),
-        ...(options.headers !== undefined ? { headers: options.headers } : {}),
-      });
-    } catch (error) {
-      return handleApiError(error, {
-        request,
-        fallbackMessage: options.fallbackMessage,
-        fallbackCode: options.fallbackCode,
-        ...(options.headers !== undefined ? { headers: options.headers } : {}),
-      });
-    }
+  return (request: TRequest, ...args: TArgs): Promise<NextResponse> => {
+    const run = async (): Promise<NextResponse> => {
+      try {
+        if (options.mutate) assertAppRequest(request);
+        const result = await handler(request, ...args);
+        if (result instanceof NextResponse) return result;
+        return NextResponse.json(result, {
+          ...(options.status !== undefined ? { status: options.status } : {}),
+          ...(options.headers !== undefined ? { headers: options.headers } : {}),
+        });
+      } catch (error) {
+        return handleApiError(error, {
+          request,
+          fallbackMessage: options.fallbackMessage,
+          fallbackCode: options.fallbackCode,
+          ...(options.headers !== undefined ? { headers: options.headers } : {}),
+        });
+      }
+    };
+    return options.timed ? withApiTiming(run) : run();
   };
 }

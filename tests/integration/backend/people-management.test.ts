@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 
 import { peopleListQuerySchema } from "@/lib/api/contracts/people";
@@ -13,11 +13,6 @@ import {
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 
 const harness = createSqliteTestHarness("switchy-people-management-");
-
-afterEach(() => {
-  vi.doUnmock("@/lib/db");
-  vi.resetModules();
-});
 
 function personValues(identityKey: string, source: "linkedin" | "apollo", name: string) {
   const profileUrl = `https://linkedin.com/in/${name.toLowerCase().replaceAll(" ", "-")}`;
@@ -37,8 +32,7 @@ function personValues(identityKey: string, source: "linkedin" | "apollo", name: 
 
 describe("people management infrastructure", () => {
   it("keeps person and duplicate reads free of source backfill writes", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const person = database.insert(people).values(personValues("linkedin:unmigrated", "linkedin", "Read Only")).returning().get();
     const { getPersonDetail, listPeopleDuplicates } = await import("@/lib/application/people-service");
     const { peopleDuplicatesQuerySchema } = await import("@/lib/api/contracts/people");
@@ -48,8 +42,7 @@ describe("people management infrastructure", () => {
   });
 
   it("backfills source records idempotently without merging exact duplicates", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const first = database.insert(people).values(personValues("linkedin:first", "linkedin", "Same Person")).returning().get();
     const second = database.insert(people).values({
       ...personValues("apollo:second", "apollo", "Same Person"),
@@ -66,8 +59,7 @@ describe("people management infrastructure", () => {
   });
 
   it("records duplicate rows, preserves archives, deactivates by source, and records failed imports", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const { importPeopleCsv } = await import("@/lib/people/sync/import");
     const duplicateCsv = [
       "First Name,Last Name,Profile URL,Company,Position,Connected On",
@@ -101,8 +93,7 @@ describe("people management infrastructure", () => {
   });
 
   it("does not backfill unrelated legacy people when an import transaction fails", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const legacy = database.insert(people).values(
       personValues("linkedin:legacy", "linkedin", "Legacy Person")
     ).returning().get();
@@ -149,8 +140,7 @@ describe("people management infrastructure", () => {
   });
 
   it("diagnoses legacy row-based LinkedIn identities without reassigning them", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     database.insert(people).values({
       ...personValues("linkedin:ada lovelace|acme|2024-01-01|row:2", "linkedin", "Ada Lovelace"),
       sourceRecordKey: "ada lovelace|acme|2024-01-01|row:2",
@@ -183,8 +173,7 @@ describe("people management infrastructure", () => {
   });
 
   it("discovers duplicates and supports merge, split, archive, restore, and purge", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const normalizedCompany = database.insert(companies).values({
       name: "Acme, Inc.",
       careersUrl: "https://acme.example/jobs",
@@ -240,8 +229,7 @@ describe("people management infrastructure", () => {
   });
 
   it("updates a merged manual source through its surviving canonical owner", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const target = database.insert(people).values(
       personValues("linkedin:target", "linkedin", "Target Person")
     ).returning().get();
@@ -273,8 +261,7 @@ describe("people management infrastructure", () => {
   });
 
   it("lists, remaps, and removes company aliases with explicit person behavior", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const firstCompany = database.insert(companies).values({ name: "First", careersUrl: "https://first.example/jobs" }).returning().get();
     const secondCompany = database.insert(companies).values({ name: "Second", careersUrl: "https://second.example/jobs" }).returning().get();
     const alias = database.insert(companyAliases).values({ companyNormalized: "acme", mappedCompanyId: firstCompany.id }).returning().get();

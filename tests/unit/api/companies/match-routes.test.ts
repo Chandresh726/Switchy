@@ -1,6 +1,6 @@
-import type { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   assertAppRequest: vi.fn(),
@@ -18,13 +18,8 @@ vi.mock("@/lib/ai/work-items", () => ({
 import { POST as postCompaniesMatch } from "@/app/api/companies/match/route";
 import { POST as postDirectMatch } from "@/app/api/match/route";
 
-function createRequest(path: string, body: Record<string, unknown>): NextRequest {
-  return new Request(`http://localhost${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  }) as NextRequest;
-}
+const createRequest = (path: string, body: Record<string, unknown>) =>
+  createAuthenticatedRequest(path, { method: "POST", body });
 
 describe("durable match routes", () => {
   beforeEach(() => {

@@ -372,4 +372,90 @@ describe("OracleScraper", () => {
       listingCompleteness: "partial",
     });
   });
+
+  it("distinguishes transient 5xx, 429 Retry-After, and browser challenge during branded HTML board discovery", async () => {
+    const brandedUrl = "https://careers.ti.com/en/sites/CX/jobs";
+
+    const serverErrorScraper = new OracleScraper(
+      createHttpClientStub({
+        fetch: vi.fn(async () => new Response("unavailable", { status: 503 })),
+      })
+    );
+    await expect(serverErrorScraper.scrape(brandedUrl)).resolves.toMatchObject({
+      outcome: "error",
+      error: { code: "network_error", statusCode: 503, retryable: true },
+    });
+
+    const rateLimitedScraper = new OracleScraper(
+      createHttpClientStub({
+        fetch: vi.fn(
+          async () =>
+            new Response("Too Many Requests", {
+              status: 429,
+              headers: { "Retry-After": "45" },
+            })
+        ),
+      })
+    );
+    await expect(rateLimitedScraper.scrape(brandedUrl)).resolves.toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 45_000,
+        retryable: true,
+      },
+    });
+
+    const challengeScraper = new OracleScraper(
+      createHttpClientStub({
+        fetch: vi.fn(
+          async () =>
+            new Response("challenge", {
+              status: 403,
+              headers: { "cf-mitigated": "challenge" },
+            })
+        ),
+      })
+    );
+    await expect(challengeScraper.scrape(brandedUrl)).resolves.toMatchObject({
+      outcome: "error",
+      error: { code: "browser_challenge", statusCode: 403, retryable: false },
+    });
+
+    const notFoundScraper = new OracleScraper(
+      createHttpClientStub({
+        fetch: vi.fn(async () => new Response("not found", { status: 404 })),
+      })
+    );
+    await expect(notFoundScraper.scrape(brandedUrl)).resolves.toMatchObject({
+      outcome: "error",
+      error: { code: "invalid_url", retryable: false },
+    });
+  });
+
+  it("preserves Retry-After on initial listing 429", async () => {
+    const scraper = new OracleScraper(
+      createHttpClientStub({
+        fetch: vi.fn(
+          async () =>
+            new Response("Too Many Requests", {
+              status: 429,
+              headers: { "Retry-After": "22" },
+            })
+        ),
+      })
+    );
+    await expect(
+      scraper.scrape(SOURCE_URL, { boardToken: BOARD_TOKEN })
+    ).resolves.toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 22_000,
+        retryable: true,
+      },
+    });
+  });
 });

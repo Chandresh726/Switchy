@@ -11,6 +11,7 @@ import { HistoryRetentionService } from "@/lib/scraper/application/history-reten
 import { StaleJobArchivalService } from "@/lib/scraper/application/stale-job-archival-service";
 import { ScrapeSessionProjector } from "@/lib/scraper/application/scrape-session-projector";
 import { ScrapeWorkHandler } from "@/lib/scraper/application/scrape-work-handler";
+import type { ScrapeFetchStateStore } from "@/lib/scraper/infrastructure/fetch-state";
 import type {
   CompanyCatalog,
   ScrapeSessionStore,
@@ -57,6 +58,7 @@ export interface LocalScrapeQueueServiceDependencies {
   projector: ScrapeSessionProjector;
   historyRetention: HistoryRetentionService;
   staleJobArchival?: StaleJobArchivalService;
+  fetchState?: ScrapeFetchStateStore;
   settingsProvider: ScrapeSettingsProvider;
   deviceSleepInhibitor?: DeviceSleepInhibitor;
   isDeviceAwake?: () => Promise<boolean>;
@@ -69,6 +71,7 @@ export class LocalScrapeQueueService {
   private readonly workHandler: ScrapeWorkHandler;
   private readonly historyRetention: HistoryRetentionService;
   private readonly staleJobArchival?: StaleJobArchivalService;
+  private readonly fetchState?: ScrapeFetchStateStore;
   private readonly deviceSleepInhibitor: DeviceSleepInhibitor;
   private readonly isDeviceAwake: () => Promise<boolean>;
   private readonly runner: LocalLeasedWorkRunner<
@@ -85,6 +88,7 @@ export class LocalScrapeQueueService {
     this.workHandler = dependencies.workHandler;
     this.historyRetention = dependencies.historyRetention;
     this.staleJobArchival = dependencies.staleJobArchival;
+    this.fetchState = dependencies.fetchState;
     this.deviceSleepInhibitor =
       dependencies.deviceSleepInhibitor ?? getActivitySleepInhibitor();
     this.isDeviceAwake = dependencies.isDeviceAwake ?? createDeviceWakeCheck();
@@ -291,6 +295,7 @@ export class LocalScrapeQueueService {
     await this.projector.reconcileInProgressSessions();
     await this.historyRetention.pruneIfDue();
     await this.staleJobArchival?.archiveIfDue();
+    this.fetchState?.pruneIfDue?.();
     return summary;
   }
 }

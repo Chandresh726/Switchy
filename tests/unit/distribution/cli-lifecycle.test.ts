@@ -69,7 +69,7 @@ it("does not keep retrying a failed release automatically", async () => {
 });
 
 it("retains a manual installation request while work is busy without polling GitHub repeatedly", async () => {
-  await writeJsonFileAtomic(lifecycleFiles(paths).request, { action: "install" });
+  await enqueueUpdateRequest(paths, "install");
   await writeJsonFileAtomic(lifecycleFiles(paths).state, { phase: "waiting", latestVersion: "1.10.0", lastCheckedAt: new Date().toISOString() });
   mocks.update.mockResolvedValue(false);
   await lifecycleTick();
@@ -80,7 +80,7 @@ it("retains a manual installation request while work is busy without polling Git
 
 it("downloads a requested update without installing or restarting it", async () => {
   await writeJsonFileAtomic(lifecycleFiles(paths).preferences, { ...await readPreferences(paths), automaticUpdates: true });
-  await writeJsonFileAtomic(lifecycleFiles(paths).request, { action: "download" });
+  await enqueueUpdateRequest(paths, "download");
   await writeJsonFileAtomic(lifecycleFiles(paths).state, { phase: "available", latestVersion: "1.10.0", lastCheckedAt: new Date().toISOString() });
   mocks.running.mockResolvedValue({ record: { version: "1.9.0", port: 6767 } });
   await lifecycleTick();

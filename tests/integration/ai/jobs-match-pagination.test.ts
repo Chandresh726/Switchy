@@ -10,7 +10,6 @@ import { insertJobsWithMatches } from "@test/helpers/match-fixtures";
 const harness = createSqliteTestHarness("switchy-jobs-match-pagination-");
 
 afterEach(() => {
-  vi.doUnmock("@/lib/db");
   vi.doUnmock("@/lib/ai/matcher/presentation");
   vi.resetModules();
 });
@@ -18,8 +17,7 @@ afterEach(() => {
 async function setupJobsRoute(
   context: { candidateFingerprint: string; scoringPolicyVersion: string } | null
 ) {
-  const { database } = harness.createDatabase();
-  vi.doMock("@/lib/db", () => ({ db: database }));
+  const { database } = harness.createMockedDatabase();
   vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/lib/ai/matcher/presentation")>()),
     getCurrentMatchContext: vi.fn().mockResolvedValue(context),

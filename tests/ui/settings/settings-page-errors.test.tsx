@@ -1,11 +1,11 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import SettingsPage from "@/app/(dashboard)/settings/page";
 import type { MatcherSectionProps } from "@/components/settings/matcher-section";
 import { APIClientError } from "@/lib/api/errors";
 import { settingsResponseSchema } from "@/lib/api/contracts/settings";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
@@ -175,16 +175,7 @@ const settings = settingsResponseSchema.parse({
   opencode_cli_executable: "opencode",
 });
 
-function renderSettings() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <SettingsPage />
-    </QueryClientProvider>
-  );
-}
+const renderSettings = () => renderWithQueryClient(<SettingsPage />);
 
 function settingsWithMatchingModels(overrides: Partial<typeof settings> = {}) {
   const current = { ...settings, job_analysis_provider_id: "provider-1", job_analysis_model: "primary-model", job_analysis_reasoning_effort: "",

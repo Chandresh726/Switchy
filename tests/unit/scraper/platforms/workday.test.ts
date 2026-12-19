@@ -1,7 +1,6 @@
 import type { Page } from "playwright";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { IBrowserClient } from "@/lib/scraper/infrastructure/browser-client";
 import {
   FetchHttpClient,
   HttpError,
@@ -9,7 +8,10 @@ import {
   type IHttpClient,
 } from "@/lib/scraper/infrastructure/http-client";
 import { WorkdayScraper } from "@/lib/scraper/platforms/workday";
-import { createHttpClientStub } from "@test/helpers/scraper-clients";
+import {
+  createBrowserClientStub,
+  createHttpClientStub,
+} from "@test/helpers/scraper-clients";
 
 function listing(id: number) {
   return {
@@ -42,14 +44,8 @@ function browserClient(bootstrap: (
   baseUrl: "https://acme.wd5.myworkdayjobs.com",
   cookies: "session=fresh",
   csrfToken: "csrf-fresh",
-}))): IBrowserClient {
-  return {
-    bootstrap,
-    withBrowser: vi.fn(async () => {
-      throw new Error("not used");
-    }),
-    close: vi.fn(async () => undefined),
-  };
+}))) {
+  return createBrowserClientStub({ bootstrap });
 }
 
 function directHttpClient(): IHttpClient {

@@ -3,12 +3,16 @@ import type { PropsWithChildren, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
-export function createTestQueryClient(options?: { gcTime?: number }): QueryClient {
+export function createTestQueryClient(options?: {
+  gcTime?: number;
+  staleTime?: number;
+}): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
         retry: false,
         ...(options?.gcTime !== undefined ? { gcTime: options.gcTime } : {}),
+        ...(options?.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
       },
       mutations: { retry: false },
     },

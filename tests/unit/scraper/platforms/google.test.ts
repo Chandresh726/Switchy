@@ -321,4 +321,67 @@ describe("GoogleScraper", () => {
     if (result.outcome !== "partial") return;
     expect(result.issues?.some((issue) => issue.message.includes("socket reset"))).toBe(true);
   });
+
+  it("preserves Retry-After on first-page 429 and propagates later-page 429/challenge", async () => {
+    const firstPageRateLimited = new GoogleScraper(
+      createHttpClientStub({
+        fetch: vi.fn(
+          async () =>
+            new Response("Too Many Requests", {
+              status: 429,
+              headers: { "Retry-After": "35" },
+            })
+        ),
+      })
+    );
+    await expect(
+      firstPageRateLimited.scrape(
+        "https://www.google.com/about/careers/applications/jobs/results"
+      )
+    ).resolves.toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 35_000,
+        retryable: true,
+      },
+    });
+
+    const laterPageFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          `<a href="/about/careers/applications/jobs/results/1-role-one">Role One</a>
+           <a href="/about/careers/applications/jobs/results?page=2">2</a>
+           <a href="/about/careers/applications/jobs/results?page=3">3</a>`,
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response("Too Many Requests", {
+          status: 429,
+          headers: { "Retry-After": "20" },
+        })
+      );
+    const laterPageScraper = new GoogleScraper(
+      createHttpClientStub({ fetch: laterPageFetch }),
+      { detailDelayMs: 0 }
+    );
+
+    await expect(
+      laterPageScraper.scrape(
+        "https://www.google.com/about/careers/applications/jobs/results"
+      )
+    ).resolves.toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 20_000,
+        retryable: true,
+      },
+    });
+    expect(laterPageFetch).toHaveBeenCalledTimes(2);
+  });
 });

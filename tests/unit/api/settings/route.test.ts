@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
+
 const mocks = vi.hoisted(() => ({
   assertAppRequest: vi.fn(),
   getSchedulerEnabled: vi.fn(),
@@ -46,14 +48,14 @@ vi.mock("@/lib/ai/providers/catalog/service", () => ({
 
 import { GET, PATCH } from "@/app/api/settings/route";
 
+const patchSettingsRequest = (body: Record<string, unknown>, method: "PATCH" | "POST" = "PATCH") =>
+  createAuthenticatedRequest("/api/settings", { method, body });
+
 describe("settings route", () => {
   it("allows unrelated settings to save when an old fallback is unavailable", async () => {
     mocks.getSettingsWithDefaults.mockResolvedValue({ matcher_fallback_enabled: "true", matcher_fallback_provider_id: "deleted", matcher_fallback_model: "old" });
     mocks.getCachedProviderModelDefinition.mockResolvedValue(null);
-    const response = await PATCH(new Request("http://localhost/api/settings", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scraper_keep_device_awake: false }),
-    }));
+    const response = await PATCH(patchSettingsRequest({ scraper_keep_device_awake: false }));
     expect(response.status).toBe(200);
     expect(mocks.getCachedProviderModelDefinition).not.toHaveBeenCalled();
   });
@@ -63,10 +65,7 @@ describe("settings route", () => {
       updates: [{ key: "scraper_keep_device_awake", value: "false" }],
       cronUpdated: false, enabledChanged: false, newEnabledValue: null, keepAwakeChanged: true,
     });
-    const response = await PATCH(new Request("http://localhost/api/settings", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scraper_keep_device_awake: false }),
-    }));
+    const response = await PATCH(patchSettingsRequest({ scraper_keep_device_awake: false }));
     expect(response.status).toBe(200);
     expect(mocks.refreshSleepProtection).toHaveBeenCalledOnce();
     expect(mocks.restartScheduler).not.toHaveBeenCalled();
@@ -102,18 +101,16 @@ describe("settings route", () => {
   });
 
   it("rejects enabling fallback without a model", async () => {
-    const response = await PATCH(new Request("http://localhost/api/settings", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ matcher_fallback_enabled: true }),
-    }));
+    const response = await PATCH(patchSettingsRequest({ matcher_fallback_enabled: true }));
     expect(response.status).toBe(400);
     expect(mocks.upsertSettings).not.toHaveBeenCalled();
   });
 
   it("rejects a fallback identical to its primary", async () => {
-    const response = await PATCH(new Request("http://localhost/api/settings", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ matcher_fallback_enabled: true, matcher_fallback_provider_id: "provider-1", matcher_fallback_model: "gpt-4.1-mini" }),
+    const response = await PATCH(patchSettingsRequest({
+      matcher_fallback_enabled: true,
+      matcher_fallback_provider_id: "provider-1",
+      matcher_fallback_model: "gpt-4.1-mini",
     }));
     expect(response.status).toBe(400);
     expect(mocks.upsertSettings).not.toHaveBeenCalled();
@@ -127,10 +124,7 @@ describe("settings route", () => {
       matcher_fallback_enabled: "true", matcher_fallback_provider_id: "provider-2", matcher_fallback_model: "backup",
       job_analysis_fallback_enabled: "true", job_analysis_fallback_provider_id: "provider-2", job_analysis_fallback_model: "backup",
     });
-    const response = await PATCH(new Request("http://localhost/api/settings", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ matcher_model: "backup", matcher_provider_id: "provider-2" }),
-    }));
+    const response = await PATCH(patchSettingsRequest({ matcher_model: "backup", matcher_provider_id: "provider-2" }));
     expect(response.status).toBe(200);
     expect(mocks.parseSettingsUpdateBody).toHaveBeenCalledWith(expect.objectContaining({
       matcher_model: "backup", matcher_provider_id: "provider-2", matcher_fallback_enabled: false,
@@ -139,9 +133,11 @@ describe("settings route", () => {
   });
 
   it("validates a configured fallback and reconciles its own reasoning effort", async () => {
-    const response = await PATCH(new Request("http://localhost/api/settings", {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ job_analysis_fallback_enabled: true, job_analysis_fallback_provider_id: "backup", job_analysis_fallback_model: "backup-model", job_analysis_fallback_reasoning_effort: "low" }),
+    const response = await PATCH(patchSettingsRequest({
+      job_analysis_fallback_enabled: true,
+      job_analysis_fallback_provider_id: "backup",
+      job_analysis_fallback_model: "backup-model",
+      job_analysis_fallback_reasoning_effort: "low",
     }));
     expect(response.status).toBe(200);
     expect(mocks.getCachedProviderModelDefinition).toHaveBeenCalledWith("backup", "backup-model");
@@ -157,15 +153,7 @@ describe("settings route", () => {
   });
 
   it("returns 400 with typed code for invalid AI settings payload", async () => {
-    const request = new Request("http://localhost/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        matcher_reasoning_effort: "ultra",
-      }),
-    });
-
-    const response = await PATCH(request);
+    const response = await PATCH(patchSettingsRequest({ matcher_reasoning_effort: "ultra" }, "POST"));
     const body = await response.json();
 
     expect(response.status).toBe(400);
@@ -174,13 +162,7 @@ describe("settings route", () => {
   });
 
   it("rejects unknown setting keys instead of silently ignoring them", async () => {
-    const request = new Request("http://localhost/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ theme: "dark" }),
-    });
-
-    const response = await PATCH(request);
+    const response = await PATCH(patchSettingsRequest({ theme: "dark" }, "POST"));
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({
@@ -194,13 +176,8 @@ describe("settings route", () => {
     mocks.getCachedProviderModelDefinition.mockResolvedValue({
       reasoningControl: { kind: "provider_default" },
     });
-    const request = new Request("http://localhost/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ matcher_reasoning_effort: "medium" }),
-    });
 
-    const response = await PATCH(request);
+    const response = await PATCH(patchSettingsRequest({ matcher_reasoning_effort: "medium" }, "POST"));
 
     expect(response.status).toBe(200);
     expect(mocks.parseSettingsUpdateBody).toHaveBeenCalledWith(
@@ -216,13 +193,8 @@ describe("settings route", () => {
         defaultValue: "xhigh",
       },
     });
-    const request = new Request("http://localhost/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ matcher_reasoning_effort: "max" }),
-    });
 
-    const response = await PATCH(request);
+    const response = await PATCH(patchSettingsRequest({ matcher_reasoning_effort: "max" }, "POST"));
 
     expect(response.status).toBe(200);
     expect(mocks.parseSettingsUpdateBody).toHaveBeenCalledWith(
@@ -238,13 +210,8 @@ describe("settings route", () => {
         defaultValue: "xhigh",
       },
     });
-    const request = new Request("http://localhost/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ matcher_reasoning_effort: " max " }),
-    });
 
-    const response = await PATCH(request);
+    const response = await PATCH(patchSettingsRequest({ matcher_reasoning_effort: " max " }, "POST"));
 
     expect(response.status).toBe(400);
     expect(mocks.parseSettingsUpdateBody).not.toHaveBeenCalled();
@@ -258,15 +225,9 @@ describe("settings route", () => {
       newEnabledValue: null,
     });
 
-    const request = new Request("http://localhost/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        cover_letter_focus: "[\"skills\",\"experience\"]",
-      }),
-    });
-
-    const response = await PATCH(request);
+    const response = await PATCH(patchSettingsRequest({
+      cover_letter_focus: "[\"skills\",\"experience\"]",
+    }, "POST"));
 
     expect(response.status).toBe(200);
     expect(mocks.parseSettingsUpdateBody).toHaveBeenCalledTimes(1);
@@ -286,16 +247,10 @@ describe("settings route", () => {
       newEnabledValue: null,
     });
 
-    const request = new Request("http://localhost/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        follow_up_tone: "friendly",
-        follow_up_length: "short",
-      }),
-    });
-
-    const response = await PATCH(request);
+    const response = await PATCH(patchSettingsRequest({
+      follow_up_tone: "friendly",
+      follow_up_length: "short",
+    }, "POST"));
 
     expect(response.status).toBe(200);
     expect(mocks.parseSettingsUpdateBody).toHaveBeenCalledTimes(1);
@@ -313,13 +268,7 @@ describe("settings route", () => {
       newEnabledValue: false,
     });
 
-    const request = new Request("http://localhost/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scheduler_enabled: false }),
-    });
-
-    const response = await PATCH(request);
+    const response = await PATCH(patchSettingsRequest({ scheduler_enabled: false }, "POST"));
 
     expect(response.status).toBe(200);
     expect(mocks.upsertSettings).toHaveBeenCalledWith([
@@ -338,13 +287,7 @@ describe("settings route", () => {
     });
     mocks.getSchedulerEnabled.mockResolvedValue(true);
 
-    const request = new Request("http://localhost/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scheduler_cron: "*/5 * * * *" }),
-    });
-
-    const response = await PATCH(request);
+    const response = await PATCH(patchSettingsRequest({ scheduler_cron: "*/5 * * * *" }, "POST"));
 
     expect(response.status).toBe(200);
     expect(mocks.getSchedulerEnabled).toHaveBeenCalledTimes(1);

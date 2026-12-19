@@ -1,31 +1,21 @@
 import fs from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import os from "node:os";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const temporaryDirectories: string[] = [];
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 
-async function temporaryUploadsDirectory(): Promise<string> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "switchy-storage-test-"));
-  temporaryDirectories.push(directory);
-  return directory;
-}
-
-afterEach(async () => {
+afterEach(() => {
   vi.resetModules();
   vi.doUnmock("@/lib/state/paths");
-  await Promise.all(
-    temporaryDirectories.splice(0).map((directory) =>
-      rm(directory, { recursive: true, force: true })
-    )
-  );
 });
+
+const tempDirs = createTempDirectoryTracker("switchy-storage-test-");
 
 describe("resume file storage", () => {
   it("stages, lists, finalizes, resolves, and deletes a resume securely", async () => {
-    const uploadsDirectory = await temporaryUploadsDirectory();
+    const uploadsDirectory = await tempDirs.create();
     const resolveUploadPath = (relativePath: string) => {
       const root = path.resolve(uploadsDirectory);
       const resolved = path.resolve(root, relativePath);

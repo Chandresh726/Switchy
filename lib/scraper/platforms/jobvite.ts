@@ -22,9 +22,10 @@ import type {
   ScraperResult,
 } from "../core/types";
 import {
-  hydrateDetailsInBatches,
+  hydrateJobsInBatches,
   isDeferrableHttpError,
   throwIfRateLimitedOrChallengedResponse,
+  type HydratedJob,
 } from "./shared/detail-hydrator";
 import { selectListingsForHydration } from "./shared/listing-selection";
 
@@ -33,11 +34,6 @@ interface JobviteListing {
   title: string;
   url: string;
   location?: string;
-}
-
-interface JobviteHydratedJob {
-  job: ScrapedJob;
-  failed: boolean;
 }
 
 interface JobviteDetailMetadata {
@@ -143,17 +139,14 @@ export class JobviteScraper extends AbstractApiScraper<JobviteConfig> {
         toFilterable: (listing) => ({ title: listing.title, location: listing.location }),
         getExternalId: (listing) => this.generateExternalId(this.platform, slug, listing.opaqueId),
       });
-      const hydrated = await hydrateDetailsInBatches<JobviteListing, JobviteHydratedJob>({
+      const { jobs, detailFailures, issues } = await hydrateJobsInBatches({
         items: selection.listings,
         initialBatchSize: this.config.detailBatchSize,
         initialDelayMs: this.config.detailDelayMs,
         fetcher: (listing) => this.fetchJobDetail(slug, listing),
       });
-      const detailFailures = hydrated.failures + hydrated.results.filter((result) => result.failed).length;
-      const jobs = hydrated.results.map((result) => result.job);
       const hydratedIdsByUrl = new Map(jobs.map((job) => [job.url, job.externalId]));
       const isComplete = listingResult.isComplete && detailFailures === 0;
-      const issues = [...hydrated.issues];
       if (!listingResult.isComplete) {
         issues.push(
           createScraperError(
@@ -378,7 +371,7 @@ export class JobviteScraper extends AbstractApiScraper<JobviteConfig> {
   private async fetchJobDetail(
     slug: string,
     listing: JobviteListing
-  ): Promise<JobviteHydratedJob> {
+  ): Promise<HydratedJob> {
     const fallback = this.mapListingToJob(slug, listing, listing.opaqueId);
     let lastJob = fallback;
     for (let attempt = 0; attempt <= this.config.unavailableRetries; attempt++) {

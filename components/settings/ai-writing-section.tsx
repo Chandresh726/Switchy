@@ -38,42 +38,118 @@ interface AIWritingSectionProps {
   onAIWritingSettingsChange: (settings: Partial<AIWritingSettings>) => void;
 }
 
-const REFERRAL_TONE_OPTIONS = [
+interface SelectOption {
+  value: string;
+  label: string;
+}
+
+const MESSAGE_TONE_OPTIONS: SelectOption[] = [
   { value: "professional", label: "Professional" },
   { value: "casual", label: "Casual" },
   { value: "friendly", label: "Friendly" },
   { value: "flexible", label: "Flexible" },
 ];
 
-const REFERRAL_LENGTH_OPTIONS = [
+const LENGTH_OPTIONS: SelectOption[] = [
   { value: "short", label: "Short" },
   { value: "medium", label: "Medium" },
   { value: "long", label: "Long" },
 ];
 
-const FOLLOW_UP_TONE_OPTIONS = REFERRAL_TONE_OPTIONS;
-const FOLLOW_UP_LENGTH_OPTIONS = REFERRAL_LENGTH_OPTIONS;
-
-const COVER_LETTER_TONE_OPTIONS = [
+const COVER_LETTER_TONE_OPTIONS: SelectOption[] = [
   { value: "professional", label: "Professional" },
   { value: "formal", label: "Formal" },
   { value: "casual", label: "Casual" },
   { value: "flexible", label: "Flexible" },
 ];
 
-const COVER_LETTER_LENGTH_OPTIONS = [
-  { value: "short", label: "Short" },
-  { value: "medium", label: "Medium" },
-  { value: "long", label: "Long" },
-];
-
-const COVER_LETTER_FOCUS_OPTIONS = [
+const COVER_LETTER_FOCUS_OPTIONS: SelectOption[] = [
   { value: "skills", label: "Skills" },
   { value: "experience", label: "Experience" },
   { value: "cultural_fit", label: "Cultural Fit" },
 ];
 
 const DEFAULT_FOCUS = ["skills", "experience", "cultural_fit"];
+
+function WritingSelectField({
+  label,
+  value,
+  options,
+  onValueChange,
+  className = "space-y-2 flex-1",
+}: {
+  label: string;
+  value: string;
+  options: SelectOption[];
+  onValueChange: (value: string) => void;
+  className?: string;
+}) {
+  return (
+    <div className={className}>
+      <Label className="text-muted-foreground">{label}</Label>
+      <Select value={value} onValueChange={onValueChange}>
+        <SelectTrigger className="w-full bg-background/60 border-border">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            {options.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+function MessagePreferencesSubsection({
+  title,
+  icon: Icon,
+  iconClassName,
+  tone,
+  length,
+  onToneChange,
+  onLengthChange,
+}: {
+  title: string;
+  icon: React.ComponentType<{ className?: string }>;
+  iconClassName: string;
+  tone: string;
+  length: string;
+  onToneChange: (value: string) => void;
+  onLengthChange: (value: string) => void;
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <Icon className={cn("h-4 w-4", iconClassName)} />
+        <h3 className="text-sm font-medium text-foreground">{title}</h3>
+      </div>
+
+      <div className="grid gap-4">
+        <div className="flex gap-4 items-end">
+          <div className="flex gap-3 flex-1">
+            <WritingSelectField
+              label="Tone"
+              value={tone}
+              options={MESSAGE_TONE_OPTIONS}
+              onValueChange={onToneChange}
+            />
+            <WritingSelectField
+              label="Length"
+              value={length}
+              options={LENGTH_OPTIONS}
+              onValueChange={onLengthChange}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function AIWritingSection({
   availableProviders,
@@ -147,47 +223,21 @@ export function AIWritingSection({
 
               <div className="grid gap-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                  <div className="space-y-2 sm:flex-1 sm:min-w-0">
-                    <Label className="text-muted-foreground">Tone</Label>
-                    <Select
-                      value={aiWritingSettings.coverLetterTone}
-                      onValueChange={(value) => onAIWritingSettingsChange({ coverLetterTone: value })}
-                    >
-                      <SelectTrigger className="w-full bg-background/60 border-border">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {COVER_LETTER_TONE_OPTIONS.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </div>
+                  <WritingSelectField
+                    label="Tone"
+                    value={aiWritingSettings.coverLetterTone}
+                    options={COVER_LETTER_TONE_OPTIONS}
+                    onValueChange={(value) => onAIWritingSettingsChange({ coverLetterTone: value })}
+                    className="space-y-2 sm:flex-1 sm:min-w-0"
+                  />
 
-                  <div className="space-y-2 sm:flex-1 sm:min-w-0">
-                    <Label className="text-muted-foreground">Length</Label>
-                    <Select
-                      value={aiWritingSettings.coverLetterLength}
-                      onValueChange={(value) => onAIWritingSettingsChange({ coverLetterLength: value })}
-                    >
-                      <SelectTrigger className="w-full bg-background/60 border-border">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {COVER_LETTER_LENGTH_OPTIONS.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </div>
+                  <WritingSelectField
+                    label="Length"
+                    value={aiWritingSettings.coverLetterLength}
+                    options={LENGTH_OPTIONS}
+                    onValueChange={(value) => onAIWritingSettingsChange({ coverLetterLength: value })}
+                    className="space-y-2 sm:flex-1 sm:min-w-0"
+                  />
 
                   <div className="space-y-2 sm:flex-[2] sm:min-w-0">
                     <Label className="text-muted-foreground">Focus</Label>
@@ -215,117 +265,27 @@ export function AIWritingSection({
 
             <Separator className="bg-muted" />
 
-            <div className="space-y-4">
-              <div className="flex items-center gap-2">
-                <MessageCircle className="h-4 w-4 text-purple-400" />
-                <h3 className="text-sm font-medium text-foreground">Referral Message</h3>
-              </div>
-
-              <div className="grid gap-4">
-                <div className="flex gap-4 items-end">
-                  <div className="flex gap-3 flex-1">
-                    <div className="space-y-2 flex-1">
-                      <Label className="text-muted-foreground">Tone</Label>
-                      <Select
-                        value={aiWritingSettings.referralTone}
-                        onValueChange={(value) => onAIWritingSettingsChange({ referralTone: value })}
-                      >
-                        <SelectTrigger className="w-full bg-background/60 border-border">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            {REFERRAL_TONE_OPTIONS.map((option) => (
-                              <SelectItem key={option.value} value={option.value}>
-                                {option.label}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="space-y-2 flex-1">
-                      <Label className="text-muted-foreground">Length</Label>
-                      <Select
-                        value={aiWritingSettings.referralLength}
-                        onValueChange={(value) => onAIWritingSettingsChange({ referralLength: value })}
-                      >
-                        <SelectTrigger className="w-full bg-background/60 border-border">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            {REFERRAL_LENGTH_OPTIONS.map((option) => (
-                              <SelectItem key={option.value} value={option.value}>
-                                {option.label}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <MessagePreferencesSubsection
+              title="Referral Message"
+              icon={MessageCircle}
+              iconClassName="text-purple-400"
+              tone={aiWritingSettings.referralTone}
+              length={aiWritingSettings.referralLength}
+              onToneChange={(value) => onAIWritingSettingsChange({ referralTone: value })}
+              onLengthChange={(value) => onAIWritingSettingsChange({ referralLength: value })}
+            />
 
             <Separator className="bg-muted" />
 
-            <div className="space-y-4">
-              <div className="flex items-center gap-2">
-                <Send className="h-4 w-4 text-blue-400" />
-                <h3 className="text-sm font-medium text-foreground">Recruiter Follow-up</h3>
-              </div>
-
-              <div className="grid gap-4">
-                <div className="flex gap-4 items-end">
-                  <div className="flex gap-3 flex-1">
-                    <div className="space-y-2 flex-1">
-                      <Label className="text-muted-foreground">Tone</Label>
-                      <Select
-                        value={aiWritingSettings.followUpTone}
-                        onValueChange={(value) => onAIWritingSettingsChange({ followUpTone: value })}
-                      >
-                        <SelectTrigger className="w-full bg-background/60 border-border">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            {FOLLOW_UP_TONE_OPTIONS.map((option) => (
-                              <SelectItem key={option.value} value={option.value}>
-                                {option.label}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="space-y-2 flex-1">
-                      <Label className="text-muted-foreground">Length</Label>
-                      <Select
-                        value={aiWritingSettings.followUpLength}
-                        onValueChange={(value) => onAIWritingSettingsChange({ followUpLength: value })}
-                      >
-                        <SelectTrigger className="w-full bg-background/60 border-border">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            {FOLLOW_UP_LENGTH_OPTIONS.map((option) => (
-                              <SelectItem key={option.value} value={option.value}>
-                                {option.label}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <MessagePreferencesSubsection
+              title="Recruiter Follow-up"
+              icon={Send}
+              iconClassName="text-blue-400"
+              tone={aiWritingSettings.followUpTone}
+              length={aiWritingSettings.followUpLength}
+              onToneChange={(value) => onAIWritingSettingsChange({ followUpTone: value })}
+              onLengthChange={(value) => onAIWritingSettingsChange({ followUpLength: value })}
+            />
           </>
         ) : (
           <div className="flex flex-col items-center justify-center py-8 px-4 rounded-lg border border-dashed border-border bg-background/20">

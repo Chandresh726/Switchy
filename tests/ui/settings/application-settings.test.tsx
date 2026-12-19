@@ -1,8 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { ApplicationSettings } from "@/components/settings/application-settings";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({ status: vi.fn(), patch: vi.fn(), keepAwake: vi.fn() }));
 vi.mock("@/lib/api/clients/lifecycle", () => ({
@@ -16,10 +16,8 @@ const initial = {
   preferences: { startAtLogin: false, openAtLogin: false, automaticUpdates: false, consented: false, running: true, port: 6767 },
   update: { phase: "idle", latestVersion: null, lastCheckedAt: null, message: null, failedVersion: null },
 };
-function renderSettings() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  return render(<QueryClientProvider client={client}><ApplicationSettings keepDeviceAwake={false} onKeepDeviceAwakeChange={mocks.keepAwake} /></QueryClientProvider>);
-}
+const renderSettings = () =>
+  renderWithQueryClient(<ApplicationSettings keepDeviceAwake={false} onKeepDeviceAwakeChange={mocks.keepAwake} />);
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.status.mockResolvedValue(initial);
