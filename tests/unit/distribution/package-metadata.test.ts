@@ -3,6 +3,8 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { RUNTIME_VERSION_PATTERN } from "@/lib/runtime/release-version";
+
 describe("Switchy distribution metadata", () => {
   it("uses the publishable CLI package as the release version source", () => {
     const application = JSON.parse(
@@ -43,7 +45,7 @@ describe("Switchy distribution metadata", () => {
       files: ["dist/cli.js", "README.md"],
       publishConfig: { access: "public" },
     });
-    expect(cli.version).toMatch(/^\d+\.\d+\.\d+$/u);
+    expect(cli.version).toMatch(RUNTIME_VERSION_PATTERN);
     expect(cli.private).not.toBe(true);
     expect(existsSync(path.join(process.cwd(), "app/api/upload/route.ts"))).toBe(false);
   });

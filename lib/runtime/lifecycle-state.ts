@@ -83,16 +83,5 @@ export async function saveUpdateState(paths: LifecyclePaths, changes: Partial<Up
   if (JSON.stringify(previous) !== JSON.stringify(next)) await writeJsonFileAtomic(lifecycleFiles(paths).state, next);
 }
 
-export function compareVersions(left: string, right: string): number {
-  if (![left, right].every((value) => /^\d+\.\d+\.\d+$/u.test(value))) {
-    throw new Error("Invalid stable version");
-  }
-  const a = left.split(".").map(Number);
-  const b = right.split(".").map(Number);
-  for (let index = 0; index < 3; index++) {
-    if (a[index] !== b[index]) return a[index] > b[index] ? 1 : -1;
-  }
-  return 0;
-}
-
+export { compareVersions } from "./release-version";
 export { predatesCurrentBoot } from "./process-identity";

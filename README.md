@@ -123,6 +123,8 @@ pnpm scheduler:host uninstall  # Remove LaunchAgents
 
 ## Release Workflow
 
+The Windows beta workflow builds `vX.Y.Z-beta.N` tags. A beta-capable CLI can install one explicitly with `switchy start --app-version X.Y.Z-beta.N`. Regular update discovery stays on stable releases.
+
 `packages/cli/package.json` is the single source of truth for the release version (the private root `package.json` must not define `version`). Releases are append-only—never overwrite an existing tag, GitHub release, or npm version.
 
 1. Bump version: `pnpm release:version patch` (or `minor`, `major`, or an exact `X.Y.Z`).

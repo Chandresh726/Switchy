@@ -54,6 +54,9 @@ describe("Switchy lifecycle", () => {
     expect(await readPreferences(paths)).toMatchObject({ startAtLogin: false, automaticUpdates: false });
     expect(compareVersions("1.10.0", "1.9.9")).toBe(1);
     expect(compareVersions("1.0.0", "1.0.1")).toBe(-1);
+    expect(compareVersions("1.4.0-beta.1", "1.3.36")).toBe(1);
+    expect(compareVersions("1.4.0-beta.2", "1.4.0-beta.10")).toBe(-1);
+    expect(compareVersions("1.4.0", "1.4.0-beta.10")).toBe(1);
     expect(() => compareVersions("../unsafe", "1.0.0")).toThrow();
   });
 
