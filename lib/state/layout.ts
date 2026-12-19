@@ -9,11 +9,11 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { writeJsonFileAtomicSync } from "../runtime/atomic-file";
 import { buildProcessLockMetadata, isRecordedProcessActiveSync } from "../runtime/process-identity";
 
 export type SwitchyEnvironment = "development" | "production";
@@ -59,22 +59,6 @@ interface LayoutLockOwner {
 
 function joinRuntimePath(...segments: string[]): string {
   return path.join(/* turbopackIgnore: true */ ...segments);
-}
-
-function writeJsonFileAtomicSync(filePath: string, value: unknown): void {
-  const temporaryPath = joinRuntimePath(
-    path.dirname(filePath),
-    `.${path.basename(filePath)}.${randomUUID()}.tmp`
-  );
-  try {
-    writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
-      flag: "wx",
-      mode: 0o600,
-    });
-    renameSync(temporaryPath, filePath);
-  } finally {
-    rmSync(temporaryPath, { force: true });
-  }
 }
 
 function assertRegularDirectory(directoryPath: string, label: string): void {

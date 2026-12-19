@@ -9,7 +9,12 @@ export { processIsAlive } from "./process-identity";
 
 const LOCK_TIMEOUT_MS = 60_000;
 const INVALID_LOCK_GRACE_MS = 30_000;
+const WIN32_READDIR_RETRY_DELAYS_MS = [15, 30, 60, 100];
 const OWNER_FILE = /^owner(?:-[a-f0-9-]+)?\.json$/u;
+
+function isTransientWin32DirectoryError(error: NodeJS.ErrnoException): boolean {
+  return process.platform === "win32" && (error.code === "EPERM" || error.code === "EBUSY");
+}
 
 interface LockOwner {
   pid: number;
@@ -53,11 +58,29 @@ async function removeEmptyDirectory(directory: string): Promise<void> {
   });
 }
 
-async function reclaimStaleLock(lockPath: string): Promise<void> {
-  const names = await readdir(lockPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  });
+async function readLockDirectoryForReclaim(
+  lockPath: string,
+  deadline: number
+): Promise<string[] | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await readdir(lockPath);
+    } catch (error) {
+      const errno = error as NodeJS.ErrnoException;
+      if (errno.code === "ENOENT") return null;
+      const delayMs = WIN32_READDIR_RETRY_DELAYS_MS[attempt];
+      const remainingMs = deadline - Date.now();
+      if (!isTransientWin32DirectoryError(errno) || delayMs === undefined || remainingMs <= 0) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, remainingMs)));
+    }
+  }
+}
+
+async function reclaimStaleLock(lockPath: string, deadline: number): Promise<void> {
+  const names = await readLockDirectoryForReclaim(lockPath, deadline);
+  if (names === null) return;
   const lockStats = await stat(lockPath).catch(() => null);
   if (names.length === 0 && lockStats && Date.now() - lockStats.mtimeMs < INVALID_LOCK_GRACE_MS) return;
   for (const name of names) {
@@ -68,8 +91,7 @@ async function reclaimStaleLock(lockPath: string): Promise<void> {
       ? !(await isRecordedProcessActive(owner, "lock-owner"))
       : lockStats && Date.now() - lockStats.mtimeMs > INVALID_LOCK_GRACE_MS;
     if (stale) await unlink(ownerPath).catch((error: NodeJS.ErrnoException) => {
-      const ignored = error.code === "ENOENT"
-        || (process.platform === "win32" && (error.code === "EPERM" || error.code === "EBUSY"));
+      const ignored = error.code === "ENOENT" || isTransientWin32DirectoryError(error);
       if (!ignored) throw error;
     });
   }
@@ -116,11 +138,15 @@ export async function withDirectoryLock<T>(
         const code = (error as NodeJS.ErrnoException).code;
         if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes(code ?? "")) throw error;
         if (code === "EPERM" && !(await stat(lockPath).catch(() => null))) {
-          if (process.platform === "win32" && await stat(path.dirname(lockPath)).catch(() => null)) continue;
-          throw error;
+          if (!(process.platform === "win32" && await stat(path.dirname(lockPath)).catch(() => null))) {
+            throw error;
+          }
+        } else {
+          await reclaimStaleLock(lockPath, deadline);
+          if (!(await stat(lockPath).catch(() => null)) && Date.now() < deadline) {
+            continue;
+          }
         }
-        await reclaimStaleLock(lockPath);
-        if (!(await stat(lockPath).catch(() => null))) continue;
         if (Date.now() >= deadline) throw new LockBusyError(`Timed out waiting for ${path.basename(lockPath)}`);
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
