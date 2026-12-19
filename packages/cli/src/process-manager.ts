@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
 import { isRecordedProcessActive } from "../../../lib/runtime/process-identity.js";
+import { RUNTIME_VERSION_PATTERN } from "../../../lib/runtime/release-version.js";
 import {
   DEFAULT_HOSTNAME,
   SHUTDOWN_TIMEOUT_MS,
@@ -33,7 +34,8 @@ export async function readProcessRecord(
     || record.pid <= 0
     || typeof record.instanceId !== "string"
     || record.instanceId.length === 0
-    || !/^\d+\.\d+\.\d+$/u.test(record.version)
+    || typeof record.version !== "string"
+    || !RUNTIME_VERSION_PATTERN.test(record.version)
     || record.hostname !== DEFAULT_HOSTNAME
     || !Number.isInteger(record.port)
     || record.port < 1

@@ -18,7 +18,7 @@ vi.mock("../../../packages/cli/src/process-manager", () => ({
 }));
 vi.mock("../../../packages/cli/src/release", async (original) => ({
   ...await original<typeof import("../../../packages/cli/src/release")>(),
-  installRuntime: async (_version: string, paths: ReturnType<typeof getSwitchyPaths>) => path.join(paths.versions, "1.1.0"),
+  installRuntime: async (version: string, paths: ReturnType<typeof getSwitchyPaths>) => path.join(paths.versions, version),
 }));
 vi.mock("../../../packages/cli/src/runtime", async (original) => ({
   ...await original<typeof import("../../../packages/cli/src/runtime")>(), ensurePlaywrightBrowser: vi.fn(), runDatabaseMigration: vi.fn(),
@@ -30,13 +30,14 @@ beforeEach(async () => {
   paths = getSwitchyPaths(root);
   await ensureSwitchyDirectories(paths);
   await mkdir(paths.productionData);
-  await mkdir(path.join(paths.versions, "1.1.0/bin"), { recursive: true });
-  await writeFile(path.join(paths.versions, "1.1.0/bin/lifecycle.cjs"), "");
-  await writeJsonFileAtomic(path.join(paths.versions, "1.1.0/switchy-runtime.json"), { lifecycleProtocol: 2 });
   await writeJsonFileAtomic(paths.currentVersion, { schemaVersion: 1, version: "1.0.0" });
 });
 
-it("restores a real SQLite database, uploads and the encryption secret after a failed migration", async () => {
+it.each(["1.1.0", "1.1.0-beta.2"])("restores SQLite, uploads and the encryption secret after a failed %s migration", async (version) => {
+  const runtimeDirectory = path.join(paths.versions, version);
+  await mkdir(path.join(runtimeDirectory, "bin"), { recursive: true });
+  await writeFile(path.join(runtimeDirectory, "bin/lifecycle.cjs"), "");
+  await writeJsonFileAtomic(path.join(runtimeDirectory, "switchy-runtime.json"), { lifecycleProtocol: 2 });
   const databasePath = path.join(paths.productionData, "switchy.db");
   const seed = new Database(databasePath);
   try {
@@ -58,12 +59,12 @@ it("restores a real SQLite database, uploads and the encryption secret after a f
     schemaVersion: 1,
     pid: process.pid,
     instanceId: "stale-candidate",
-    version: "1.1.0",
+    version,
     hostname: "127.0.0.1",
     port: 6767,
     startedAt: new Date().toISOString(),
   });
-  await expect(installUpdate(paths, "1.1.0", true)).rejects.toThrow("migration interrupted");
+  await expect(installUpdate(paths, version, true)).rejects.toThrow("migration interrupted");
   await expect(readFile(paths.processRecord, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   const restored = new Database(databasePath);
   try {

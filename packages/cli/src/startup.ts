@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { syncFile } from "../../../lib/runtime/atomic-file.js";
+import { RUNTIME_VERSION_PATTERN } from "../../../lib/runtime/release-version.js";
 import { supportsStartupRegistration } from "../../../lib/runtime/startup-platform.js";
 
 import { readJsonFile, withDirectoryLock, writeFileAtomic, writeJsonFileAtomic } from "./files.js";
@@ -55,7 +56,7 @@ function start() {
   let current;
   try { current = JSON.parse(fs.readFileSync(path.join(root, 'app/current.json'), 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
-  if (!/^\\d+\\.\\d+\\.\\d+$/.test(current.version)) throw Error('Invalid installed version');
+  if (typeof current.version !== 'string' || !/${RUNTIME_VERSION_PATTERN.source}/u.test(current.version)) throw Error('Invalid installed version');
   const worker = path.join(root, 'app/versions', current.version, 'bin/lifecycle.cjs');
   if (!fs.existsSync(worker)) return;
   const metadata = JSON.parse(fs.readFileSync(path.join(root, 'app/host/node.json'), 'utf8'));

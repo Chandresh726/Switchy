@@ -246,6 +246,7 @@ try {
     throw new Error(`Unexpected stopped output: ${stopped.stdout}`);
   }
 } catch (error) {
+  console.error("Runtime smoke check failed:", error);
   const logPath = path.join(switchyHome, "logs", "switchy.log");
   const log = await readFile(logPath, "utf8").catch(() => "");
   if (log) console.error(log.slice(-10_000));
