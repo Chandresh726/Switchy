@@ -40,14 +40,14 @@ export async function getLifecycleStatus() {
 }
 
 export async function changeLifecyclePreferences(changes: Record<string, boolean>): Promise<void> {
-  if (!(await getLifecycleStatus()).supported) throw new Error("Startup and updates require a packaged production build");
+  if (!isLifecycleSupported()) throw new Error("Startup and updates require a packaged production build");
   await execute(process.execPath, [path.join(process.cwd(), "bin/lifecycle.cjs"), "configure", JSON.stringify(changes)], {
     env: { ...process.env, SWITCHY_HOME: getSwitchyRootDirectory() }, timeout: 30_000,
   });
 }
 
 export async function requestLifecycleUpdate(action: "check" | "download" | "install"): Promise<void> {
-  if (!(await getLifecycleStatus()).supported) throw new Error("Updates require a packaged production build");
+  if (!isLifecycleSupported()) throw new Error("Updates require a packaged production build");
   const state = await readUpdateState(paths());
   await enqueueUpdateRequest(paths(), action, action === "check" ? undefined : state.latestVersion ?? undefined);
 }

@@ -129,6 +129,8 @@ async function recoverUpdate(paths: SwitchyPaths): Promise<boolean> {
   const running = await getRunningProcess(paths);
   if (running) await (running.live ? stopSwitchy(paths) : stopSwitchy(paths, true));
   await assertNoOtherRuntimes(paths);
+  // Clear any stale candidate launch record before removing the maintenance marker.
+  await removeFile(paths.processRecord);
   if (transaction.stage === "snapshot" || transaction.stage === "starting") {
     if (transaction.snapshot) await restoreSnapshot(paths, transaction);
     else if (transaction.hadData === false) await rm(paths.productionData, { recursive: true, force: true });
