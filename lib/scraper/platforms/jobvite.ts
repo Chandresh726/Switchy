@@ -21,7 +21,11 @@ import type {
   ScrapeOptions,
   ScraperResult,
 } from "../core/types";
-import { hydrateDetailsInBatches } from "./shared/detail-hydrator";
+import {
+  hydrateDetailsInBatches,
+  isDeferrableHttpError,
+  throwIfRateLimitedOrChallengedResponse,
+} from "./shared/detail-hydrator";
 import { selectListingsForHydration } from "./shared/listing-selection";
 
 interface JobviteListing {
@@ -242,6 +246,7 @@ export class JobviteScraper extends AbstractApiScraper<JobviteConfig> {
         result = await this.fetchJobvitePage(pageUrl.toString());
       } catch (error) {
         throwIfScrapeAborted(error);
+        if (isDeferrableHttpError(error)) throw error;
         failedPages.push(page);
         break;
       }
@@ -275,7 +280,14 @@ export class JobviteScraper extends AbstractApiScraper<JobviteConfig> {
       const response = await this.fetchResponse(url, {
         headers: this.htmlRequestHeaders(),
       });
-      if (!response.ok) return { html: "", status: response.status, unavailable: false };
+      if (!response.ok) {
+        throwIfRateLimitedOrChallengedResponse(
+          response,
+          url,
+          "Jobvite request was rate limited"
+        );
+        return { html: "", status: response.status, unavailable: false };
+      }
       const html = await response.text();
       if (!this.isUnavailablePage(html)) return { html, unavailable: false };
       if (attempt < this.config.unavailableRetries) {
@@ -412,6 +424,7 @@ export class JobviteScraper extends AbstractApiScraper<JobviteConfig> {
         if (processed?.text) return { job: lastJob, failed: false };
       } catch (error) {
         throwIfScrapeAborted(error);
+        if (isDeferrableHttpError(error)) throw error;
         return { job: lastJob, failed: true };
       }
       if (attempt < this.config.unavailableRetries) {

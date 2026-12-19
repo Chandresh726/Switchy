@@ -11,7 +11,10 @@ import {
 } from "@/lib/scraper/types";
 
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
-import { hydrateDetailsInBatches } from "./shared/detail-hydrator";
+import {
+  hydrateDetailsInBatches,
+  throwIfRateLimitedOrChallengedResponse,
+} from "./shared/detail-hydrator";
 import { queryScope } from "./shared/query-optimizer";
 import { selectListingsForHydration } from "./shared/listing-selection";
 
@@ -193,6 +196,7 @@ export class AtlassianScraper extends AbstractApiScraper<AtlassianConfig> {
         if (result.failed) detailFailures++;
         return result.job;
       });
+      const issues = [...hydrated.issues];
 
       return {
         outcome: detailFailures > 0 ? "partial" : "success",
@@ -203,6 +207,7 @@ export class AtlassianScraper extends AbstractApiScraper<AtlassianConfig> {
         openExternalIds,
         listingScopeKey,
         listingCompleteness: "complete",
+        issues: issues.length > 0 ? issues : undefined,
       };
     } catch (error) {
       return this.failureFromUnknown(error);
@@ -359,6 +364,11 @@ export class AtlassianScraper extends AbstractApiScraper<AtlassianConfig> {
     });
 
     if (!response.ok) {
+      throwIfRateLimitedOrChallengedResponse(
+        response,
+        detailsEndpoint,
+        "Atlassian job detail request was rate limited"
+      );
       return { job: fallback, failed: true };
     }
 

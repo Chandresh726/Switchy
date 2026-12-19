@@ -13,7 +13,10 @@ import {
 } from "@/lib/scraper/types";
 
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
-import { hydrateDetailsInBatches } from "./shared/detail-hydrator";
+import {
+  hydrateDetailsInBatches,
+  throwIfRateLimitedOrChallengedResponse,
+} from "./shared/detail-hydrator";
 import { fetchPaginatedHtmlByPageParam, resolveUrl } from "./shared/html-pagination";
 import { queryScope } from "./shared/query-optimizer";
 import { selectListingsForHydration } from "./shared/listing-selection";
@@ -193,10 +196,14 @@ export class GoogleScraper extends AbstractApiScraper<GoogleConfig> {
       });
 
       const outcome = detailFailures > 0 || !listingIsComplete ? "partial" : "success";
+      const issues = [...hydrated.issues];
+      if (outcome === "partial") {
+        issues.push({ code: "network_error", message: `Google scrape incomplete: listing completeness=${listingIsComplete}; ${detailFailures} detail requests failed.`, retryable: true });
+      }
 
       return {
         outcome,
-        issues: outcome === "partial" ? [{ code: "network_error", message: `Google scrape incomplete: listing completeness=${listingIsComplete}; ${detailFailures} detail requests failed.`, retryable: true }] : undefined,
+        issues: issues.length > 0 ? issues : undefined,
         jobs: scrapedJobs,
         listingJobs,
         totalListings: listings.length,
@@ -371,6 +378,11 @@ export class GoogleScraper extends AbstractApiScraper<GoogleConfig> {
     });
 
     if (!response.ok) {
+      throwIfRateLimitedOrChallengedResponse(
+        response,
+        listing.url,
+        "Google job detail request was rate limited"
+      );
       return { job: fallback, failed: true };
     }
 

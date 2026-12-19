@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, count, eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -8,6 +8,7 @@ import { parseMatchWorkPayload } from "@/lib/ai/work-items/contracts";
 import {
   companies,
   jobs,
+  matchSessionJobs,
   matchSessions,
   aiWorkItems,
   scrapeSessions,
@@ -287,151 +288,87 @@ describe("DrizzleScraperRepository atomic persistence", () => {
     expect(storedLogs).toHaveLength(0);
   });
 
-  it("reconciles a current external id with a stale archived canonical URL", async () => {
-    const database = createTestDatabase();
-    const company = seedCompanyAndSession(database);
-    const viewedAt = new Date("2026-08-25T12:00:00.000Z");
-    const [archivedJob, currentJob] = database
-      .insert(jobs)
-      .values([
-        {
-          companyId: company.id,
-          externalId: "stale-listing-id",
-          title: "Senior Engineer",
-          url: "https://jobs.example.com/careers/job/123",
-          description: "Previously hydrated description",
-          status: "archived",
-          archiveSource: "scraper",
-          archivedAt: new Date("2026-08-24T12:00:00.000Z"),
-        },
-        {
-          companyId: company.id,
-          externalId: "current-listing-id",
-          title: "Senior Engineer",
-          url: "https://tenant.example.com/careers/job/123",
-          status: "viewed",
-          viewedAt,
-        },
-      ])
-      .returning({ id: jobs.id })
-      .all();
-    if (!archivedJob || !currentJob) throw new Error("Failed to seed identity collision.");
-
-    const repository = new DrizzleScraperRepository(database);
-    const result = await repository.persistScrapeResult({
-      companyId: company.id,
-      openExternalIds: ["current-listing-id"],
-      archiveMissing: true,
-      statusesToArchive: ["new", "viewed", "interested", "rejected"],
-      jobsToInsert: [],
-      existingJobUpdates: [
-        {
-          existingJobId: currentJob.id,
-          job: {
-            externalId: "current-listing-id",
+  it.each(["scraper", "stale"] as const)(
+    "reconciles a current external id with a %s-archived canonical URL without failing persistence",
+    async (archiveSource) => {
+      const database = createTestDatabase();
+      const company = seedCompanyAndSession(database);
+      const viewedAt = new Date("2026-08-25T12:00:00.000Z");
+      const [archivedJob, currentJob] = database
+        .insert(jobs)
+        .values([
+          {
+            companyId: company.id,
+            externalId: "stale-listing-id",
             title: "Senior Engineer",
             url: "https://jobs.example.com/careers/job/123",
-            description: "Current hydrated description",
+            description: "Previously hydrated description",
+            status: "archived",
+            archiveSource,
+            archivedAt: new Date("2026-08-24T12:00:00.000Z"),
           },
-        },
-      ],
-      startedAtMs: Date.now(),
-      enableMatching: false,
-      log: {
-        sessionId: "session-1",
-        triggerSource: "manual",
-        platform: "eightfold",
-        status: "success",
-        jobsFound: 1,
-        jobsFiltered: 0,
-      },
-    });
-
-    const storedArchivedJob = database.select().from(jobs).where(eq(jobs.id, archivedJob.id)).get();
-    const storedCurrentJob = database.select().from(jobs).where(eq(jobs.id, currentJob.id)).get();
-
-    expect(result.jobsUpdated).toBe(1);
-    expect(storedArchivedJob).toMatchObject({
-      externalId: "stale-listing-id",
-      status: "archived",
-      description: "Previously hydrated description",
-      url: `https://jobs.example.com/careers/job/123#switchy-archived-${archivedJob.id}`,
-    });
-    expect(storedCurrentJob).toMatchObject({
-      externalId: "current-listing-id",
-      status: "viewed",
-      viewedAt,
-      url: "https://jobs.example.com/careers/job/123",
-      description: "Current hydrated description",
-    });
-  });
-
-  it("reconciles a stale-archived canonical URL without failing persistence", async () => {
-    const database = createTestDatabase();
-    const company = seedCompanyAndSession(database);
-    const [archivedJob, currentJob] = database
-      .insert(jobs)
-      .values([
-        {
-          companyId: company.id,
-          externalId: "stale-listing-id",
-          title: "Senior Engineer",
-          url: "https://jobs.example.com/careers/job/123",
-          description: "Previously hydrated description",
-          status: "archived",
-          archiveSource: "stale",
-          archivedAt: new Date("2026-08-24T12:00:00.000Z"),
-        },
-        {
-          companyId: company.id,
-          externalId: "current-listing-id",
-          title: "Senior Engineer",
-          url: "https://tenant.example.com/careers/job/123",
-          status: "viewed",
-        },
-      ])
-      .returning({ id: jobs.id })
-      .all();
-    if (!archivedJob || !currentJob) throw new Error("Failed to seed identity collision.");
-
-    const repository = new DrizzleScraperRepository(database);
-    const result = await repository.persistScrapeResult({
-      companyId: company.id,
-      openExternalIds: ["current-listing-id"],
-      archiveMissing: true,
-      statusesToArchive: ["new", "viewed", "interested", "rejected"],
-      jobsToInsert: [],
-      existingJobUpdates: [
-        {
-          existingJobId: currentJob.id,
-          job: {
+          {
+            companyId: company.id,
             externalId: "current-listing-id",
             title: "Senior Engineer",
-            url: "https://jobs.example.com/careers/job/123",
-            description: "Current hydrated description",
+            url: "https://tenant.example.com/careers/job/123",
+            status: "viewed",
+            viewedAt,
           },
+        ])
+        .returning({ id: jobs.id })
+        .all();
+      if (!archivedJob || !currentJob) throw new Error("Failed to seed identity collision.");
+
+      const repository = new DrizzleScraperRepository(database);
+      const result = await repository.persistScrapeResult({
+        companyId: company.id,
+        openExternalIds: ["current-listing-id"],
+        archiveMissing: true,
+        statusesToArchive: ["new", "viewed", "interested", "rejected"],
+        jobsToInsert: [],
+        existingJobUpdates: [
+          {
+            existingJobId: currentJob.id,
+            job: {
+              externalId: "current-listing-id",
+              title: "Senior Engineer",
+              url: "https://jobs.example.com/careers/job/123",
+              description: "Current hydrated description",
+            },
+          },
+        ],
+        startedAtMs: Date.now(),
+        enableMatching: false,
+        log: {
+          sessionId: "session-1",
+          triggerSource: "manual",
+          platform: "eightfold",
+          status: "success",
+          jobsFound: 1,
+          jobsFiltered: 0,
         },
-      ],
-      startedAtMs: Date.now(),
-      enableMatching: false,
-      log: {
-        sessionId: "session-1",
-        triggerSource: "manual",
-        platform: "eightfold",
-        status: "success",
-        jobsFound: 1,
-        jobsFiltered: 0,
-      },
-    });
+      });
 
-    const storedArchivedJob = database.select().from(jobs).where(eq(jobs.id, archivedJob.id)).get();
+      const storedArchivedJob = database.select().from(jobs).where(eq(jobs.id, archivedJob.id)).get();
+      const storedCurrentJob = database.select().from(jobs).where(eq(jobs.id, currentJob.id)).get();
 
-    expect(result.jobsUpdated).toBe(1);
-    expect(storedArchivedJob).toMatchObject({
-      status: "archived",
-      url: `https://jobs.example.com/careers/job/123#switchy-archived-${archivedJob.id}`,
-    });
-  });
+      expect(result.jobsUpdated).toBe(1);
+      expect(storedArchivedJob).toMatchObject({
+        externalId: "stale-listing-id",
+        status: "archived",
+        description: "Previously hydrated description",
+        url: `https://jobs.example.com/careers/job/123#switchy-archived-${archivedJob.id}`,
+      });
+      expect(storedCurrentJob).toMatchObject({
+        externalId: "current-listing-id",
+        status: "viewed",
+        viewedAt,
+        url: "https://jobs.example.com/careers/job/123",
+        description: "Current hydrated description",
+      });
+    }
+  );
 
   it("keeps age-archived jobs hidden while recording that they are still listed", async () => {
     const database = createTestDatabase();
@@ -478,7 +415,18 @@ describe("DrizzleScraperRepository atomic persistence", () => {
     });
   });
 
-  it("skips URL claims against an age-archived job that is still listed", async () => {
+  it.each([
+    {
+      name: "skips URL claims against an age-archived job that is still listed",
+      jobsToInsert: [] as Array<{ externalId: string; title: string; url: string }>,
+      logErrorMessage: undefined as string | undefined,
+    },
+    {
+      name: "merges persistence warnings with a pre-existing log error message",
+      jobsToInsert: [{ externalId: "brand-new-id", title: "Brand new role", url: "https://tenant.example.com/careers/job/999" }],
+      logErrorMessage: "listings drifted by 1",
+    },
+  ])("$name", async ({ jobsToInsert, logErrorMessage }) => {
     const database = createTestDatabase();
     const company = seedCompanyAndSession(database);
     const [archivedJob, currentJob] = database
@@ -506,13 +454,12 @@ describe("DrizzleScraperRepository atomic persistence", () => {
     if (!archivedJob || !currentJob) throw new Error("Failed to seed reopen collision.");
 
     const repository = new DrizzleScraperRepository(database);
-
     const result = await repository.persistScrapeResult({
       companyId: company.id,
       openExternalIds: ["reopening-id", "current-listing-id"],
       archiveMissing: false,
       statusesToArchive: ["new"],
-      jobsToInsert: [],
+      jobsToInsert,
       existingJobUpdates: [
         {
           existingJobId: currentJob.id,
@@ -531,99 +478,26 @@ describe("DrizzleScraperRepository atomic persistence", () => {
         triggerSource: "manual",
         platform: "eightfold",
         status: "success",
-        jobsFound: 2,
+        jobsFound: 2 + jobsToInsert.length,
         jobsFiltered: 0,
+        ...(logErrorMessage ? { errorMessage: logErrorMessage } : {}),
       },
     });
 
-    // A single unresolvable collision skips that hydration candidate instead
-    // of discarding the whole company's fetch.
+    const expectedWarning = `Skipped hydration for job ${currentJob.id}: URL owned by job ${archivedJob.id} which is still listed in this run.`;
     expect(result.jobsUpdated).toBe(0);
-    expect(result.warnings).toHaveLength(1);
-    expect(result.warnings?.[0]).toContain(`Skipped hydration for job ${currentJob.id}`);
-
-    const storedCurrentJob = database.select().from(jobs).where(eq(jobs.id, currentJob.id)).get();
-    expect(storedCurrentJob).toMatchObject({
+    expect(result.jobsAdded).toBe(jobsToInsert.length);
+    expect(result.warnings).toEqual([expectedWarning]);
+    expect(database.select().from(jobs).where(eq(jobs.id, currentJob.id)).get()).toMatchObject({
       url: "https://tenant.example.com/careers/job/123",
     });
-    // Age-based hiding persists while its URL remains protected from another job.
-    const storedArchivedJob = database.select().from(jobs).where(eq(jobs.id, archivedJob.id)).get();
-    expect(storedArchivedJob).toMatchObject({ status: "archived", archiveSource: "stale" });
-    const storedLog = database.select().from(scrapingLogs).where(eq(scrapingLogs.id, result.logId)).get();
-    expect(storedLog?.errorMessage).toContain(`Skipped hydration for job ${currentJob.id}`);
-  });
-
-  it("merges persistence warnings with a pre-existing log error message", async () => {
-    const database = createTestDatabase();
-    const company = seedCompanyAndSession(database);
-    const [archivedJob, currentJob] = database
-      .insert(jobs)
-      .values([
-        {
-          companyId: company.id,
-          externalId: "reopening-id",
-          title: "Reopening role",
-          url: "https://jobs.example.com/careers/job/123",
-          status: "archived",
-          archiveSource: "stale",
-          archivedAt: new Date("2026-08-24T12:00:00.000Z"),
-        },
-        {
-          companyId: company.id,
-          externalId: "current-listing-id",
-          title: "Current role",
-          url: "https://tenant.example.com/careers/job/123",
-          status: "viewed",
-        },
-      ])
-      .returning({ id: jobs.id })
-      .all();
-    if (!archivedJob || !currentJob) throw new Error("Failed to seed reopen collision.");
-
-    const repository = new DrizzleScraperRepository(database);
-    const result = await repository.persistScrapeResult({
-      companyId: company.id,
-      openExternalIds: ["reopening-id", "current-listing-id"],
-      archiveMissing: false,
-      statusesToArchive: ["new"],
-      jobsToInsert: [
-        {
-          externalId: "brand-new-id",
-          title: "Brand new role",
-          url: "https://tenant.example.com/careers/job/999",
-        },
-      ],
-      existingJobUpdates: [
-        {
-          existingJobId: currentJob.id,
-          job: {
-            externalId: "current-listing-id",
-            title: "Current role",
-            url: "https://jobs.example.com/careers/job/123",
-            description: "Current description",
-          },
-        },
-      ],
-      startedAtMs: Date.now(),
-      enableMatching: false,
-      log: {
-        sessionId: "session-1",
-        triggerSource: "manual",
-        platform: "eightfold",
-        status: "success",
-        jobsFound: 3,
-        jobsFiltered: 0,
-        errorMessage: "listings drifted by 1",
-      },
+    expect(database.select().from(jobs).where(eq(jobs.id, archivedJob.id)).get()).toMatchObject({
+      status: "archived",
+      archiveSource: "stale",
     });
-
-    // The colliding update is skipped but the insert still commits.
-    expect(result.jobsUpdated).toBe(0);
-    expect(result.jobsAdded).toBe(1);
-    expect(result.warnings).toHaveLength(1);
     const storedLog = database.select().from(scrapingLogs).where(eq(scrapingLogs.id, result.logId)).get();
     expect(storedLog?.errorMessage).toBe(
-      `listings drifted by 1; Skipped hydration for job ${currentJob.id}: URL owned by job ${archivedJob.id} which is still listed in this run.`
+      logErrorMessage ? `${logErrorMessage}; ${expectedWarning}` : expectedWarning
     );
   });
 
@@ -673,42 +547,6 @@ describe("DrizzleScraperRepository atomic persistence", () => {
       boardToken: null,
       lastScrapedAt: null,
     });
-  });
-
-  it("persists board-sized inserts in bounded SQLite parameter batches", async () => {
-    const database = createTestDatabase();
-    const company = seedCompanyAndSession(database);
-    const repository = new DrizzleScraperRepository(database);
-    const jobsToInsert = Array.from({ length: 125 }, (_, index) => ({
-      externalId: `role-${index}`,
-      title: `Role ${index}`,
-      url: `https://example.com/jobs/${index}`,
-      description: `Description ${index}`,
-      status: "new" as const,
-    }));
-
-    const result = await repository.persistScrapeResult({
-      companyId: company.id,
-      openExternalIds: jobsToInsert.map((job) => job.externalId),
-      archiveMissing: true,
-      statusesToArchive: ["new"],
-      jobsToInsert,
-      existingJobUpdates: [],
-      startedAtMs: Date.now(),
-      enableMatching: true,
-      log: {
-        sessionId: "session-1",
-        triggerSource: "manual",
-        platform: "greenhouse",
-        status: "success",
-        jobsFound: jobsToInsert.length,
-        jobsFiltered: 0,
-      },
-    });
-
-    expect(result.jobsAdded).toBe(125);
-    expect(result.matchableJobIds).toHaveLength(125);
-    expect(database.select().from(jobs).all()).toHaveLength(125);
   });
 
   it("enforces the top-level company boundary for every nested write", async () => {
@@ -814,6 +652,126 @@ describe("DrizzleScraperRepository atomic persistence", () => {
     await repository.persistScrapeResult({ ...base, jobsToInsert: [],
       existingJobUpdates: [{ existingJobId: id, job: { ...job, salary: "200 GBP", sourceUpdatedAt: new Date() } }] });
     expect(getStoredJob()?.listingUpdatedAt).toEqual(earlierUpdate);
+  });
+
+  it("persists large board inserts and matchSessionJobs in bounded SQLite parameter batches", async () => {
+    const database = createTestDatabase();
+    const company = seedCompanyAndSession(database);
+    const repository = new DrizzleScraperRepository(database);
+    // 8,200 rows * 4 binds/row = 32,800 binds, exceeding SQLite's 32,766 variable limit (8,191 rows).
+    const total = 8_200;
+    const jobsToInsert = Array.from({ length: total }, (_, index) => ({
+      externalId: `large-role-${index}`,
+      title: `Large Role ${index}`,
+      url: `https://example.com/large-jobs/${index}`,
+      description: `Description ${index}`,
+      status: "new" as const,
+    }));
+
+    const result = await repository.persistScrapeResult({
+      companyId: company.id,
+      openExternalIds: jobsToInsert.map((job) => job.externalId),
+      archiveMissing: true,
+      statusesToArchive: ["new"],
+      jobsToInsert,
+      existingJobUpdates: [],
+      startedAtMs: Date.now(),
+      enableMatching: true,
+      log: {
+        sessionId: "session-1",
+        triggerSource: "manual",
+        platform: "greenhouse",
+        status: "success",
+        jobsFound: total,
+        jobsFiltered: 0,
+      },
+    });
+
+    expect(result.jobsAdded).toBe(total);
+    expect(result.matchableJobIds).toHaveLength(total);
+    expect(result.matchOutboxId).toBeTruthy();
+    expect(database.select({ count: count() }).from(jobs).get()?.count).toBe(total);
+    expect(
+      database
+        .select({ count: count() })
+        .from(matchSessionJobs)
+        .where(eq(matchSessionJobs.sessionId, result.matchOutboxId!))
+        .get()?.count
+    ).toBe(total);
+  });
+
+  it("projects hasDescription in getExistingJobs and skips no-op updates while preserving timestamps and reopening", async () => {
+    const database = createTestDatabase();
+    const company = seedCompanyAndSession(database);
+    const repository = new DrizzleScraperRepository(database);
+    const earlierUpdatedAt = new Date("2026-01-01T00:00:00Z");
+    const earlierDetailsAt = new Date("2026-01-02T00:00:00Z");
+    const job = {
+      externalId: "proj-1",
+      title: "Platform Engineer",
+      url: "https://example.com/proj-1",
+      description: "Full job description text",
+      descriptionQuality: "full" as const,
+      detailsFetchedAt: earlierDetailsAt,
+    };
+    const base = {
+      companyId: company.id,
+      openExternalIds: ["proj-1", "proj-empty", "proj-ctrl-ws", "proj-unicode-ws"],
+      archiveMissing: false,
+      statusesToArchive: ["new"] as const,
+      startedAtMs: Date.now(),
+      enableMatching: true,
+      log: { sessionId: "session-1", status: "success" as const, jobsFound: 4, jobsFiltered: 0 },
+    };
+    const inserted = await repository.persistScrapeResult({
+      ...base,
+      jobsToInsert: [
+        { ...job, status: "new" },
+        { externalId: "proj-empty", title: "Empty Desc", url: "https://example.com/proj-empty", description: "   ", status: "new" },
+        { externalId: "proj-ctrl-ws", title: "Ctrl WS", url: "https://example.com/proj-ctrl-ws", description: "\t\n\r ", status: "new" },
+        { externalId: "proj-unicode-ws", title: "Unicode WS", url: "https://example.com/proj-unicode-ws", description: "\u00A0\u2003\u3000\uFEFF", status: "new" },
+      ],
+      existingJobUpdates: [],
+    });
+    const [jobId, emptyId, ctrlWsId, unicodeWsId] = inserted.insertedJobIds;
+    const existing = await repository.getExistingJobs(company.id);
+    const existingWithDesc = existing.find((item) => item.id === jobId);
+    const existingEmpty = existing.find((item) => item.id === emptyId);
+    const existingCtrlWs = existing.find((item) => item.id === ctrlWsId);
+    const existingUnicodeWs = existing.find((item) => item.id === unicodeWsId);
+    expect(existingWithDesc?.hasDescription).toBe(true);
+    expect(existingWithDesc).not.toHaveProperty("description");
+    expect(existingEmpty?.hasDescription).toBe(false);
+    expect(existingCtrlWs?.hasDescription).toBe(false);
+    expect(existingUnicodeWs?.hasDescription).toBe(false);
+
+    database.update(jobs).set({ updatedAt: earlierUpdatedAt }).where(eq(jobs.id, jobId)).run();
+    const noopResult = await repository.persistScrapeResult({
+      ...base,
+      jobsToInsert: [],
+      existingJobUpdates: [{ existingJobId: jobId, job }],
+    });
+    expect(noopResult).toMatchObject({ jobsUpdated: 0, matchableJobIds: [] });
+    expect(database.select().from(jobs).where(eq(jobs.id, jobId)).get()?.updatedAt).toEqual(earlierUpdatedAt);
+
+    const refreshedAt = new Date("2026-02-01T00:00:00Z");
+    await repository.persistScrapeResult({
+      ...base,
+      jobsToInsert: [],
+      existingJobUpdates: [{ existingJobId: jobId, job, detailsFetchedAt: refreshedAt }],
+    });
+    const afterRefresh = database.select().from(jobs).where(eq(jobs.id, jobId)).get();
+    expect(afterRefresh?.detailsFetchedAt).toEqual(refreshedAt);
+    expect(afterRefresh?.updatedAt).toEqual(earlierUpdatedAt);
+
+    database.update(jobs).set({ status: "archived", archiveSource: "scraper" }).where(eq(jobs.id, jobId)).run();
+    const reopened = await repository.persistScrapeResult({
+      ...base,
+      jobsToInsert: [],
+      existingJobUpdates: [{ existingJobId: jobId, job: { ...job, title: "Senior Platform Engineer" } }],
+    });
+    expect(reopened.jobsUpdated).toBe(1);
+    expect(reopened.matchableJobIds).toContain(jobId);
   });
 
 });

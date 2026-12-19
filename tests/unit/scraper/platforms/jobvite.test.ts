@@ -303,4 +303,21 @@ describe("JobviteScraper", () => {
     expect(result.openExternalIds).toEqual(["jobvite-acme-1001"]);
   });
 
+  it("propagates 429 during list pagination instead of falling back to partial", async () => {
+    const scraper = new JobviteScraper(createHttpClientStub({ fetch: async (url) => {
+      if (url.includes("/search/")) {
+        return new Response("Too Many Requests", {
+          status: 429,
+          headers: { "Retry-After": "12" },
+        });
+      }
+      return new Response(listingPage(1));
+    } }), { detailDelayMs: 0, unavailableRetryDelayMs: 0 });
+    const result = await scraper.scrape("https://jobs.jobvite.com/acme/jobs");
+    expect(result).toMatchObject({
+      outcome: "error",
+      error: { code: "rate_limited", statusCode: 429, retryAfterMs: 12_000 },
+    });
+  });
+
 });

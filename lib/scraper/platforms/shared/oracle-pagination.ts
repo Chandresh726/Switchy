@@ -1,7 +1,38 @@
-import { resolveListingCompleteness } from "./completeness";
+import {
+  abortableDelay,
+  throwIfScrapeAborted,
+} from "@/lib/scraper/infrastructure/cancellation";
+import { HttpError } from "@/lib/scraper/infrastructure/http-client";
+import {
+  createScraperError,
+  parseExternalItems,
+  parseExternalPayload,
+  type ScrapedJob,
+  type ScrapeOptions,
+  type ScraperResult,
+} from "@/lib/scraper/types";
+
+import {
+  isDetailFailuresTolerable,
+  resolveListingCompleteness,
+} from "./completeness";
+import {
+  hydrateDetailsInBatches,
+  isDeferrableHttpError,
+  throwIfRateLimitedOrChallengedResponse,
+} from "./detail-hydrator";
+import { selectListingsForHydration } from "./listing-selection";
+import {
+  createOracleDetailUrl,
+  OracleDetailPayloadSchema,
+  OracleListingPayloadSchema,
+  OracleListingSchema,
+  type OracleDetailRecord,
+  type OracleListingRecord,
+} from "./oracle-api";
 import type { ListingQueryOptimizer } from "./query-optimizer";
 
-interface ListingPage<T> {
+interface OracleListingPage<T> {
   ok: true;
   offset: number;
   limit: number;
@@ -9,15 +40,16 @@ interface ListingPage<T> {
   listings: T[];
   invalidListings: number;
 }
-interface FailedPage {
+interface OracleFailedPage {
   ok: false;
   offset: number;
   status?: number;
   error?: unknown;
 }
+export type OracleListingPageResult<T> = OracleListingPage<T> | OracleFailedPage;
 
 async function fetchOracleListingPages<T extends { id: string }>(options: {
-  fetchPage: (offset: number) => Promise<ListingPage<T> | FailedPage>;
+  fetchPage: (offset: number) => Promise<OracleListingPageResult<T>>;
   maxPages: number;
   overlapRatio: number;
 }) {
@@ -29,9 +61,9 @@ async function fetchOracleListingPages<T extends { id: string }>(options: {
   const required = first.totalJobs <= first.limit ? 1 : 1 + Math.ceil((first.totalJobs - first.limit) / stride);
   const pages = await Promise.all(Array.from({ length: Math.max(0, Math.min(required, options.maxPages) - 1) },
     (_, index) => options.fetchPage(first.offset + (index + 1) * stride)));
-  const successes = [first, ...pages.filter((page): page is ListingPage<T> => page.ok)]
+  const successes = [first, ...pages.filter((page): page is OracleListingPage<T> => page.ok)]
     .sort((a, b) => a.offset - b.offset);
-  const failedOffsets = pages.filter((page): page is FailedPage => !page.ok);
+  const failedOffsets = pages.filter((page): page is OracleFailedPage => !page.ok);
   const listings = [...new Map(successes.flatMap((page) => page.listings).map((job) => [job.id, job])).values()];
   const advertisedTotal = Math.max(...successes.map((page) => page.totalJobs));
   const last = successes.at(-1)!;
@@ -54,7 +86,7 @@ export async function fetchOptimizedOracleListings<T extends { id: string; locat
   board: string;
   country?: string;
   queries?: ListingQueryOptimizer;
-  fetchPage: (offset: number, filters?: OracleQueryFilters) => Promise<ListingPage<T> | FailedPage>;
+  fetchPage: (offset: number, filters?: OracleQueryFilters) => Promise<OracleListingPageResult<T>>;
   maxPages: number;
   overlapRatio: number;
 }) {
@@ -104,4 +136,265 @@ export function createOracleListingUrl(origin: string, site: string, limit: numb
     ...Object.entries(filters).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`),
   ].join(",")}`);
   return url.toString();
+}
+
+export async function fetchOracleListingPage<T>(options: {
+  label: string;
+  url: string;
+  offset: number;
+  fetchResponse: (url: string) => Promise<Response>;
+  mapListing: (listing: OracleListingRecord) => T;
+}): Promise<OracleListingPageResult<T>> {
+  try {
+    const response = await options.fetchResponse(options.url);
+    if (response.status === 429) {
+      throw new HttpError(
+        response.status,
+        `${options.label} listings were throttled`,
+        response.url,
+        response.headers
+      );
+    }
+    if (!response.ok) return { ok: false, offset: options.offset, status: response.status };
+    const payload = parseExternalPayload(
+      OracleListingPayloadSchema,
+      await response.json(),
+      `${options.label} listings at offset ${options.offset}`
+    );
+    const page = payload.items[0];
+    if (!page) {
+      return {
+        ok: false,
+        offset: options.offset,
+        error: new TypeError(`${options.label} API returned no listing page.`),
+      };
+    }
+    const parsed = parseExternalItems(
+      OracleListingSchema,
+      page.requisitionList,
+      `${options.label} listings at offset ${options.offset}`
+    );
+    return {
+      ok: true,
+      offset: page.Offset,
+      limit: page.requisitionList.length > 0 && page.TotalJobsCount > page.Limit
+        ? Math.min(page.Limit, 200, Math.max(1, page.requisitionList.length))
+        : Math.min(page.Limit, 200),
+      totalJobs: page.TotalJobsCount,
+      listings: parsed.items.map(options.mapListing),
+      invalidListings: parsed.invalidCount,
+    };
+  } catch (error) {
+    throwIfScrapeAborted(error);
+    if (error instanceof HttpError && (error.status === 429 || error.isBrowserChallenge)) throw error;
+    return { ok: false, offset: options.offset, error };
+  }
+}
+
+function createOracleListingIssue(options: {
+  label: string;
+  advertisedTotal: number;
+  failedOffsets: OracleFailedPage[];
+  invalidListings: number;
+  truncated: boolean;
+  maxPages: number;
+  fetched: number;
+}) {
+  const details = [
+    options.failedOffsets.length > 0
+      ? `failed offsets: ${options.failedOffsets
+          .map((failure) =>
+            failure.status ? `${failure.offset} (HTTP ${failure.status})` : failure.offset
+          )
+          .join(", ")}`
+      : null,
+    options.invalidListings > 0
+      ? `${options.invalidListings} invalid listing${options.invalidListings === 1 ? "" : "s"}`
+      : null,
+    options.truncated ? `truncated at ${options.maxPages} pages` : null,
+    options.fetched < options.advertisedTotal
+      ? `received ${options.fetched} of ${options.advertisedTotal} advertised jobs`
+      : null,
+  ].filter((detail): detail is string => detail !== null);
+  return createScraperError(
+    "network_error",
+    `${options.label} listings were only partially fetched (${details.join("; ") || "unknown API pagination failure"}).`
+  );
+}
+
+export interface OracleHydratedJob {
+  job: ScrapedJob;
+  failed: boolean;
+}
+
+export interface OracleListingFetchResult<T> {
+  listings: T[];
+  advertisedTotal: number;
+  failedOffsets: OracleFailedPage[];
+  truncated: boolean;
+  invalidListings: number;
+  isComplete: boolean;
+  listingScopeKey?: string;
+}
+
+export async function hydrateOracleJobDetail(options: {
+  label: string;
+  apiOrigin: string;
+  siteNumber: string;
+  listingId: string;
+  fallback: ScrapedJob;
+  fetchResponse: (url: string) => Promise<Response>;
+  mapDetail: (detail: OracleDetailRecord, fallback: ScrapedJob) => OracleHydratedJob;
+  retryDelayMs?: number;
+}): Promise<OracleHydratedJob> {
+  const attempt = async (): Promise<OracleHydratedJob> => {
+    try {
+      const detailUrl = createOracleDetailUrl(options.apiOrigin, options.siteNumber, options.listingId);
+      const response = await options.fetchResponse(detailUrl);
+      if (!response.ok) {
+        throwIfRateLimitedOrChallengedResponse(
+          response,
+          detailUrl,
+          `${options.label} job detail request was rate limited`
+        );
+        return { job: options.fallback, failed: true };
+      }
+      const payload = parseExternalPayload(
+        OracleDetailPayloadSchema,
+        await response.json(),
+        `${options.label} job detail ${options.listingId}`
+      );
+      const detail = payload.items[0];
+      if (!detail) return { job: options.fallback, failed: true };
+      return options.mapDetail(detail, options.fallback);
+    } catch (error) {
+      throwIfScrapeAborted(error);
+      if (isDeferrableHttpError(error)) throw error;
+      return { job: options.fallback, failed: true };
+    }
+  };
+  const first = await attempt();
+  if (!first.failed || options.retryDelayMs === undefined) return first;
+  await abortableDelay(options.retryDelayMs);
+  return attempt();
+}
+
+export async function runOraclePlatformScrape<
+  TListing extends { id: string; title: string; location?: string; country?: string }
+>(options: {
+  label: "Oracle" | "Uber";
+  detailFailurePrefix: string;
+  listingResult: OracleListingFetchResult<TListing>;
+  scrapeOptions?: ScrapeOptions;
+  maxListingPages: number;
+  detailBatchSize: number;
+  detailDelayMs: number;
+  detectedBoardToken?: string;
+  getExternalId: (listing: TListing) => string;
+  mapListingToJob: (listing: TListing) => ScrapedJob;
+  hydrateListing: (listing: TListing) => Promise<OracleHydratedJob>;
+  onEmptyHttpFailure: (status: number) => ScraperResult;
+  onEmptyUnknownFailure: (error: unknown) => ScraperResult;
+  onEmptyParseFailure: () => ScraperResult;
+}): Promise<ScraperResult> {
+  const { listingResult, detectedBoardToken } = options;
+  const listingScopeKey = listingResult.listingScopeKey;
+  const boardTokenField = detectedBoardToken !== undefined ? { detectedBoardToken } : {};
+  if (listingResult.listings.length === 0) {
+    const firstFailure = listingResult.failedOffsets[0];
+    if (firstFailure?.status) return options.onEmptyHttpFailure(firstFailure.status);
+    if (firstFailure?.error) return options.onEmptyUnknownFailure(firstFailure.error);
+    if (listingResult.advertisedTotal === 0 && listingResult.isComplete) {
+      return {
+        outcome: "success",
+        jobs: [],
+        totalListings: 0,
+        advertisedTotal: listingResult.advertisedTotal,
+        openExternalIds: [],
+        listingScopeKey,
+        listingCompleteness: "complete",
+        ...boardTokenField,
+      };
+    }
+    return options.onEmptyParseFailure();
+  }
+
+  const listings = listingResult.listings;
+  const openExternalIds = listings.map(options.getExternalId);
+  const listingJobs = listings.map(options.mapListingToJob);
+  const selection = selectListingsForHydration({
+    listings,
+    filters: options.scrapeOptions?.filters,
+    existingExternalIds: options.scrapeOptions?.existingExternalIds,
+    detailRefresh: options.scrapeOptions?.detailRefresh,
+    toFilterable: (listing) => ({
+      title: listing.title,
+      location: listing.location,
+      country: listing.country,
+    }),
+    getExternalId: options.getExternalId,
+  });
+  const listingIssue = listingResult.isComplete
+    ? undefined
+    : createOracleListingIssue({
+        label: options.label,
+        advertisedTotal: listingResult.advertisedTotal,
+        failedOffsets: listingResult.failedOffsets,
+        invalidListings: listingResult.invalidListings,
+        truncated: listingResult.truncated,
+        maxPages: options.maxListingPages,
+        fetched: listings.length,
+      });
+
+  if (selection.listings.length === 0) {
+    return {
+      outcome: listingResult.isComplete ? "success" : "partial",
+      jobs: [],
+      listingJobs,
+      totalListings: listings.length,
+      advertisedTotal: listingResult.advertisedTotal,
+      openExternalIds,
+      listingScopeKey,
+      listingCompleteness: listingResult.isComplete ? "complete" : "partial",
+      earlyFiltered: selection.earlyFiltered,
+      ...boardTokenField,
+      issues: listingIssue ? [listingIssue] : undefined,
+    };
+  }
+
+  const hydrated = await hydrateDetailsInBatches<TListing, OracleHydratedJob>({
+    items: selection.listings,
+    initialBatchSize: options.detailBatchSize,
+    initialDelayMs: options.detailDelayMs,
+    fetcher: options.hydrateListing,
+  });
+  let detailFailures = hydrated.failures;
+  const jobs = hydrated.results.map((result) => {
+    if (result.failed) detailFailures++;
+    return result.job;
+  });
+  const issues = [...hydrated.issues];
+  if (listingIssue) issues.push(listingIssue);
+  if (detailFailures > 0) {
+    issues.push(
+      createScraperError(
+        "network_error",
+        `${detailFailures} ${options.detailFailurePrefix}${detailFailures === 1 ? "" : "s"} could not be hydrated; listing data was retained.`
+      )
+    );
+  }
+  const detailsTolerable = isDetailFailuresTolerable(detailFailures, selection.listings.length);
+  return {
+    outcome: listingResult.isComplete && detailsTolerable ? "success" : "partial",
+    jobs,
+    listingJobs,
+    totalListings: listings.length,
+    advertisedTotal: listingResult.advertisedTotal,
+    openExternalIds,
+    listingScopeKey,
+    listingCompleteness: listingResult.isComplete ? "complete" : "partial",
+    earlyFiltered: selection.earlyFiltered,
+    ...boardTokenField,
+    issues: issues.length > 0 ? issues : undefined,
+  };
 }

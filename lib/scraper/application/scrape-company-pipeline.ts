@@ -563,7 +563,7 @@ export class ScrapeCompanyPipeline {
         job.location = formatJobLocation(job.location, job.locations ?? existing.sourceLocations) ?? undefined;
       }
       if (!this.hasNonEmptyDescription(job.description) ||
-          (job.descriptionQuality === "teaser" && this.hasNonEmptyDescription(existing.description))) {
+          (job.descriptionQuality === "teaser" && this.hasExistingDescription(existing))) {
         delete job.description;
         delete job.descriptionFormat;
         delete job.descriptionQuality;
@@ -584,6 +584,10 @@ export class ScrapeCompanyPipeline {
       }
     }
     return candidates;
+  }
+
+  private hasExistingDescription(existing: ExistingJob): boolean {
+    return existing.hasDescription ?? this.hasNonEmptyDescription(existing.description);
   }
 
   private hasNonEmptyDescription(description: string | null | undefined): boolean {

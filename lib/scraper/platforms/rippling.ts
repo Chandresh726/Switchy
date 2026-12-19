@@ -23,7 +23,10 @@ import {
 
 import type { ListingQueryOptimizer } from "./shared/query-optimizer";
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
-import { hydrateDetailsInBatches } from "./shared/detail-hydrator";
+import {
+  hydrateDetailsInBatches,
+  throwIfRateLimitedOrChallengedResponse,
+} from "./shared/detail-hydrator";
 import { selectListingsForHydration } from "./shared/listing-selection";
 
 interface RipplingLocation {
@@ -411,6 +414,11 @@ export class RipplingScraper extends AbstractApiScraper<RipplingConfig> {
     });
 
     if (!response.ok) {
+      throwIfRateLimitedOrChallengedResponse(
+        response,
+        listing.url,
+        "Rippling job detail request was rate limited"
+      );
       return { job: fallback, failed: true };
     }
 

@@ -20,7 +20,11 @@ import type {
   ScrapeOptions,
   ScraperResult,
 } from "../core/types";
-import { hydrateDetailsInBatches } from "./shared/detail-hydrator";
+import {
+  hydrateDetailsInBatches,
+  isDeferrableHttpError,
+  throwIfRateLimitedOrChallengedResponse,
+} from "./shared/detail-hydrator";
 import {
   isDetailFailuresTolerable,
   resolveListingCompleteness,
@@ -382,7 +386,14 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
           sessionCookie ? { Cookie: sessionCookie } : undefined
         ),
       });
-      if (!response.ok) return { job: fallback, failed: true };
+      if (!response.ok) {
+        throwIfRateLimitedOrChallengedResponse(
+          response,
+          listing.jobUrl,
+          "Phenom job detail request was rate limited"
+        );
+        return { job: fallback, failed: true };
+      }
       const payload = parseExternalPayload(
         PhenomDetailDdoSchema,
         this.extractDdo(await response.text()),
@@ -444,6 +455,7 @@ export class PhenomScraper extends AbstractApiScraper<PhenomConfig> {
       };
     } catch (error) {
       throwIfScrapeAborted(error);
+      if (isDeferrableHttpError(error)) throw error;
       return { job: fallback, failed: true };
     }
   }

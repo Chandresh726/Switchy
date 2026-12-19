@@ -689,4 +689,60 @@ describe("pruneScrapeHistory", () => {
     expect(result.deleted).toBe(250);
     expect(database.select().from(scrapeSessions).all()).toHaveLength(0);
   });
+
+  it("refuses explicit deleteScrapeHistory when linked AI work or match outbox is active, and deletes once terminal", () => {
+    const database = createTestDatabase();
+    const company = database
+      .insert(companies)
+      .values({ name: "Guarded Co", careersUrl: "https://example.com/guarded" })
+      .returning()
+      .get();
+    database.insert(scrapeSessions).values([
+      { id: "active-ai-session", triggerSource: "manual", status: "completed", companiesTotal: 1, completedAt: new Date() },
+      { id: "active-outbox-session", triggerSource: "manual", status: "completed", companiesTotal: 1, completedAt: new Date() },
+      { id: "stale-terminal-session", triggerSource: "manual", status: "completed", companiesTotal: 1, completedAt: new Date() },
+    ]).run();
+    const aiLog = database.insert(scrapingLogs).values({ companyId: company.id, sessionId: "active-ai-session", status: "success" }).returning({ id: scrapingLogs.id }).get();
+    const outboxLog = database.insert(scrapingLogs).values({ companyId: company.id, sessionId: "active-outbox-session", status: "success" }).returning({ id: scrapingLogs.id }).get();
+    const staleLog = database.insert(scrapingLogs).values({ companyId: company.id, sessionId: "stale-terminal-session", status: "success" }).returning({ id: scrapingLogs.id }).get();
+
+    database.insert(matchSessions).values([
+      { id: "active-ai-match", triggerSource: "auto_match", companyId: company.id, status: "in_progress", jobsTotal: 1 },
+      { id: "active-outbox-match", triggerSource: "auto_match", companyId: company.id, status: "queued", jobsTotal: 1 },
+      { id: "stale-ai-match", triggerSource: "auto_match", companyId: company.id, status: "completed", jobsTotal: 1 },
+    ]).run();
+    database.insert(aiWorkItems).values([
+      { id: "active-ai-work", workType: "match_jobs", matchSessionId: "active-ai-match", scrapingLogId: aiLog.id, companyId: company.id, payloadJson: "{}", status: "running" },
+      { id: "stale-ai-work", workType: "match_jobs", matchSessionId: "stale-ai-match", scrapingLogId: staleLog.id, companyId: company.id, payloadJson: "{}", status: "completed" },
+    ]).run();
+    database.insert(scrapeMatchOutbox).values({
+      id: "active-outbox-match",
+      scrapingLogId: outboxLog.id,
+      companyId: company.id,
+      jobIdsJson: "[]",
+      status: "pending",
+    }).run();
+
+    // Explicit delete must refuse both active AI work and active outbox work.
+    expect(deleteScrapeHistory("active-ai-session", database)).toEqual({ active: true, deleted: 0 });
+    expect(deleteScrapeHistory("active-outbox-session", database)).toEqual({ active: true, deleted: 0 });
+
+    // Bulk clear skips active AI/outbox sessions while deleting terminal/stale sessions and cascading their matchSessions.
+    expect(deleteScrapeHistory(undefined, database)).toEqual({ active: false, deleted: 1 });
+    expect(database.select({ id: scrapeSessions.id }).from(scrapeSessions).all().map((r) => r.id).sort()).toEqual([
+      "active-ai-session",
+      "active-outbox-session",
+    ]);
+    expect(database.select({ id: matchSessions.id }).from(matchSessions).all().map((r) => r.id).sort()).toEqual([
+      "active-ai-match",
+      "active-outbox-match",
+    ]);
+
+    // Once AI work becomes terminal, explicit delete succeeds and cascades its matchSession.
+    database.update(aiWorkItems).set({ status: "completed" }).where(eq(aiWorkItems.id, "active-ai-work")).run();
+    expect(deleteScrapeHistory("active-ai-session", database)).toEqual({ active: false, deleted: 1 });
+    expect(database.select({ id: matchSessions.id }).from(matchSessions).all().map((r) => r.id)).toEqual([
+      "active-outbox-match",
+    ]);
+  });
 });

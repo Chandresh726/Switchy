@@ -83,7 +83,7 @@ describe("GoogleScraper", () => {
         );
       }
 
-      return new Response("blocked", { status: 429 });
+      return new Response("upstream error", { status: 500 });
     });
 
     const scraper = new GoogleScraper(createHttpClientStub({ fetch: fetchMock }), {
@@ -260,5 +260,65 @@ describe("GoogleScraper", () => {
       outcome: "error",
       error: { code: "board_not_found", statusCode: 404, retryable: false },
     });
+  });
+
+  it("propagates 429 during detail hydration without continuing to remaining listings", async () => {
+    let detailCalls = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("/jobs/results") && !url.includes("/jobs/results/")) {
+        return new Response(
+          `<html><body>
+            <a href="/about/careers/applications/jobs/results/1-role-one">Role One</a>
+            <a href="/about/careers/applications/jobs/results/2-role-two">Role Two</a>
+          </body></html>`,
+          { status: 200, headers: { "Content-Type": "text/html" } }
+        );
+      }
+      detailCalls += 1;
+      return new Response("Too Many Requests", {
+        status: 429,
+        headers: { "Retry-After": "15" },
+      });
+    });
+
+    const scraper = new GoogleScraper(createHttpClientStub({ fetch: fetchMock }), {
+      detailBatchSize: 1,
+      detailDelayMs: 0,
+    });
+    const result = await scraper.scrape(
+      "https://www.google.com/about/careers/applications/jobs/results"
+    );
+
+    expect(result).toMatchObject({
+      outcome: "error",
+      error: { code: "rate_limited", statusCode: 429, retryAfterMs: 15_000 },
+    });
+    expect(detailCalls).toBe(1);
+  });
+
+  it("retains diagnostic issues from non-deferrable detail hydration errors", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("/jobs/results") && !url.includes("/jobs/results/")) {
+        return new Response(
+          `<html><body>
+            <a href="/about/careers/applications/jobs/results/1-role-one">Role One</a>
+          </body></html>`,
+          { status: 200, headers: { "Content-Type": "text/html" } }
+        );
+      }
+      throw new Error("socket reset on detail fetch");
+    });
+
+    const scraper = new GoogleScraper(createHttpClientStub({ fetch: fetchMock }), {
+      detailBatchSize: 1,
+      detailDelayMs: 0,
+    });
+    const result = await scraper.scrape(
+      "https://www.google.com/about/careers/applications/jobs/results"
+    );
+
+    expect(result.outcome).toBe("partial");
+    if (result.outcome !== "partial") return;
+    expect(result.issues?.some((issue) => issue.message.includes("socket reset"))).toBe(true);
   });
 });

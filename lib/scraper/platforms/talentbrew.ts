@@ -17,7 +17,11 @@ import type {
   ScrapeOptions,
   ScraperResult,
 } from "../core/types";
-import { hydrateDetailsInBatches } from "./shared/detail-hydrator";
+import {
+  hydrateDetailsInBatches,
+  isDeferrableHttpError,
+  throwIfRateLimitedOrChallengedResponse,
+} from "./shared/detail-hydrator";
 import {
   isDetailFailuresTolerable,
 } from "./shared/completeness";
@@ -377,7 +381,14 @@ export class TalentBrewScraper extends AbstractApiScraper<TalentBrewConfig> {
       const response = await this.fetchResponse(listing.url, {
         headers: this.htmlRequestHeaders(),
       });
-      if (!response.ok) return { job: fallback, failed: true };
+      if (!response.ok) {
+        throwIfRateLimitedOrChallengedResponse(
+          response,
+          listing.url,
+          "TalentBrew job detail request was rate limited"
+        );
+        return { job: fallback, failed: true };
+      }
       const $ = load(await response.text());
       const title = $("h1").first().text().replace(/\s+/gu, " ").trim() || listing.title;
       const descriptionElement = $(
@@ -416,6 +427,7 @@ export class TalentBrewScraper extends AbstractApiScraper<TalentBrewConfig> {
       };
     } catch (error) {
       throwIfScrapeAborted(error);
+      if (isDeferrableHttpError(error)) throw error;
       return { job: fallback, failed: true };
     }
   }

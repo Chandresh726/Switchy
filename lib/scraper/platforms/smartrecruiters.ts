@@ -20,7 +20,11 @@ import {
 import { sourceCountryHint } from "./shared/source-fields";
 import { countryCode, type ListingQueryOptimizer } from "./shared/query-optimizer";
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
-import { hydrateDetailsInBatches } from "./shared/detail-hydrator";
+import {
+  hydrateDetailsInBatches,
+  isDeferrableHttpError,
+  throwIfRateLimitedOrChallengedResponse,
+} from "./shared/detail-hydrator";
 import { selectListingsForHydration } from "./shared/listing-selection";
 
 const SMARTRECRUITERS_HOSTS = new Set([
@@ -407,11 +411,19 @@ export class SmartRecruitersScraper extends AbstractApiScraper<SmartRecruitersCo
     const fallback = this.mapJob(identifier, listing);
 
     try {
-      const response = await this.fetchResponse(this.detailUrl(identifier, listing.id), {
+      const url = this.detailUrl(identifier, listing.id);
+      const response = await this.fetchResponse(url, {
         headers: this.jsonRequestHeaders(),
         maxDelay: this.config.timeout,
       });
-      if (!response.ok) return { job: fallback, failed: true };
+      if (!response.ok) {
+        throwIfRateLimitedOrChallengedResponse(
+          response,
+          url,
+          "SmartRecruiters job detail request was rate limited"
+        );
+        return { job: fallback, failed: true };
+      }
       const parsed = SmartRecruitersDetailSchema.safeParse(await response.json());
       if (!parsed.success || parsed.data.id !== listing.id) {
         return { job: fallback, failed: true };
@@ -419,6 +431,7 @@ export class SmartRecruitersScraper extends AbstractApiScraper<SmartRecruitersCo
       return { job: this.mapJob(identifier, listing, parsed.data), failed: false };
     } catch (error) {
       throwIfScrapeAborted(error);
+      if (isDeferrableHttpError(error)) throw error;
       return { job: fallback, failed: true };
     }
   }

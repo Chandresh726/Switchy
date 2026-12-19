@@ -69,7 +69,7 @@ describe("AtlassianScraper", () => {
       }
 
       if (url.includes("/endpoint/careers/details/201")) {
-        return new Response("blocked", { status: 429 });
+        return new Response("upstream error", { status: 500 });
       }
 
       return new Response("not found", { status: 404 });
@@ -170,5 +170,62 @@ describe("AtlassianScraper", () => {
 
     expect(result).toMatchObject({ outcome: "error", error: { code: "invalid_url" } });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("propagates 429 during detail hydration without continuing to remaining listings", async () => {
+    let detailCalls = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("/endpoint/careers/listings")) {
+        return new Response(
+          JSON.stringify([
+            { id: 1, title: "Role 1" },
+            { id: 2, title: "Role 2" },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      detailCalls += 1;
+      return new Response("Too Many Requests", {
+        status: 429,
+        headers: { "Retry-After": "12" },
+      });
+    });
+
+    const scraper = new AtlassianScraper(createHttpClientStub({ fetch: fetchMock }), {
+      detailBatchSize: 1,
+      detailDelayMs: 0,
+    });
+    const result = await scraper.scrape("https://www.atlassian.com/company/careers/all-jobs");
+
+    expect(result).toMatchObject({
+      outcome: "error",
+      error: { code: "rate_limited", statusCode: 429, retryAfterMs: 12_000 },
+    });
+    expect(detailCalls).toBe(1);
+  });
+
+  it("retains diagnostic issues from non-deferrable detail hydration errors", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("/endpoint/careers/listings")) {
+        return new Response(
+          JSON.stringify([{ id: 1, title: "Role 1" }]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("not-json", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const scraper = new AtlassianScraper(createHttpClientStub({ fetch: fetchMock }), {
+      detailBatchSize: 1,
+      detailDelayMs: 0,
+    });
+    const result = await scraper.scrape("https://www.atlassian.com/company/careers/all-jobs");
+
+    expect(result.outcome).toBe("partial");
+    if (result.outcome !== "partial") return;
+    expect(result.issues?.length).toBeGreaterThan(0);
   });
 });
