@@ -1,4 +1,4 @@
-import { count, desc, eq, inArray } from "drizzle-orm";
+import { count, desc, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import {
@@ -17,15 +17,19 @@ import {
 import { getAIRunSummaries } from "./run-summaries";
 
 export async function getWritingHistoryPage(page: { limit: number; offset: number }, database: typeof db = db) {
-  const contents = await database.select({
-    id: aiGeneratedContent.id, jobId: aiGeneratedContent.jobId, type: aiGeneratedContent.type,
-    content: aiGeneratedContent.content, currentVariantId: aiGeneratedContent.currentVariantId,
-    updatedAt: aiGeneratedContent.updatedAt, jobTitle: jobs.title,
-    companyName: companies.name, companyLogoUrl: companies.logoUrl,
-  }).from(aiGeneratedContent).innerJoin(jobs, eq(jobs.id, aiGeneratedContent.jobId))
-    .innerJoin(companies, eq(companies.id, jobs.companyId))
-    .orderBy(desc(aiGeneratedContent.updatedAt), desc(aiGeneratedContent.id)).limit(page.limit).offset(page.offset);
-  const [{ total }] = await database.select({ total: count() }).from(aiGeneratedContent);
+  const [contents, totalRows] = await Promise.all([
+    database.select({
+      id: aiGeneratedContent.id, jobId: aiGeneratedContent.jobId, type: aiGeneratedContent.type,
+      preview: sql<string>`substr(${aiGeneratedContent.content}, 1, 80)`,
+      currentVariantId: aiGeneratedContent.currentVariantId,
+      updatedAt: aiGeneratedContent.updatedAt, jobTitle: jobs.title,
+      companyName: companies.name, companyLogoUrl: companies.logoUrl,
+    }).from(aiGeneratedContent).innerJoin(jobs, eq(jobs.id, aiGeneratedContent.jobId))
+      .innerJoin(companies, eq(companies.id, jobs.companyId))
+      .orderBy(desc(aiGeneratedContent.updatedAt), desc(aiGeneratedContent.id)).limit(page.limit).offset(page.offset),
+    database.select({ total: count() }).from(aiGeneratedContent),
+  ]);
+  const total = Number(totalRows[0]?.total ?? 0);
   const variants = await loadSqliteParameterChunks(contents.map((item) => item.id), (ids) => database.select({
     id: aiGenerationHistory.id, contentId: aiGenerationHistory.contentId, aiRunId: aiGenerationHistory.aiRunId,
   }).from(aiGenerationHistory).where(inArray(aiGenerationHistory.contentId, ids))
@@ -47,14 +51,13 @@ export async function getWritingHistoryPage(page: { limit: number; offset: numbe
     eventsByVariant.set(event.variantId, rows);
   }
   const runIds = new Set<string>();
-  const selected = contents.map((content) => {
-    const history = variantsByContent.get(content.id) ?? [];
-    const display = history.find((variant) => variant.id === content.currentVariantId) ?? history[0];
+  const selected = contents.map((summary) => {
+    const history = variantsByContent.get(summary.id) ?? [];
+    const display = history.find((variant) => variant.id === summary.currentVariantId) ?? history[0];
     const runId = display?.aiRunId ?? history.find((variant) => variant.aiRunId)?.aiRunId;
     if (runId) runIds.add(runId);
     const signals = history.flatMap((variant) => eventsByVariant.get(variant.id) ?? []);
-    const { content: text, ...summary } = content;
-    return { ...summary, preview: text.slice(0, 80), displayVariantId: display?.id ?? null,
+    return { ...summary, preview: summary.preview.slice(0, 80), displayVariantId: display?.id ?? null,
       variantCount: history.length,
       copiedCount: signals.filter((event) => event.action === "copied").reduce((total, event) => total + event.total, 0),
       discardedCount: signals.filter((event) => event.action === "discarded").reduce((total, event) => total + event.total, 0),

@@ -184,6 +184,8 @@ function settleUnfinishedTerminalPipeline(
   )).run();
 }
 
+const MATCH_SESSION_JOB_INSERT_CHUNK_SIZE = 50;
+
 function insertPipelineJobs(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   sessionId: string,
@@ -196,12 +198,14 @@ function insertPipelineJobs(
       .where(inArray(jobs.id, chunk)).all().map((row) => row.id));
   }
   if (existingJobIds.length === 0) return;
-  tx.insert(matchSessionJobs).values(existingJobIds.map((jobId) => ({
-    sessionId,
-    jobId,
-    createdAt: now,
-    updatedAt: now,
-  }))).onConflictDoNothing().run();
+  for (const chunk of chunkSqliteParameters(existingJobIds, MATCH_SESSION_JOB_INSERT_CHUNK_SIZE)) {
+    tx.insert(matchSessionJobs).values(chunk.map((jobId) => ({
+      sessionId,
+      jobId,
+      createdAt: now,
+      updatedAt: now,
+    }))).onConflictDoNothing().run();
+  }
 }
 
 export function enqueueMatchWork(

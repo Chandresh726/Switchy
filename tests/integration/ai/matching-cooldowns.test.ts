@@ -136,16 +136,77 @@ describe("matching model cooldown routing", () => {
   });
 
   it("does not penalize a model when its queued account permit is cancelled", async () => {
-    const active = await acquire();
+    const active = await acquireMatchingProviderPermit(primary, 1, state.repository, new AbortController().signal);
     const controller = new AbortController();
-    const waiting = acquire(fallback, controller.signal);
+    const waiting = acquireMatchingProviderPermit(fallback, 1, state.repository, controller.signal);
     const rejected = expect(waiting).rejects.toMatchObject({ name: "AbortError" });
     await vi.waitFor(() => expect(adaptiveProviderLimiter.getSnapshot(account)?.waiting).toBe(1));
     controller.abort();
     await rejected;
     expect(adaptiveProviderLimiter.getSnapshot(providerModelScope(account, fallback.modelId))).toMatchObject({ active: 0, cooldownUntil: 0 });
     active.success();
-    (await acquire(fallback)).success();
+    (await acquireMatchingProviderPermit(fallback, 1, state.repository, new AbortController().signal)).success();
+  });
+
+  it("isolates free-model concurrency ceiling from shared paid account permits while preserving account limits", async () => {
+    const paid: ResolvedModelSnapshot = { ...primary, modelId: "opencode/paid-pro" };
+    const freePermit = await acquire(primary);
+    expect(adaptiveProviderLimiter.getSnapshot(providerModelScope(account, primary.modelId))).toMatchObject({
+      ceiling: 1,
+      active: 1,
+    });
+    expect(adaptiveProviderLimiter.getSnapshot(account)).toMatchObject({
+      ceiling: 5,
+      currentLimit: 5,
+      active: 1,
+    });
+
+    const paidPermits = await Promise.all([
+      acquire(paid),
+      acquire(paid),
+      acquire(paid),
+      acquire(paid),
+    ]);
+    expect(adaptiveProviderLimiter.getSnapshot(account)).toMatchObject({
+      ceiling: 5,
+      currentLimit: 5,
+      active: 5,
+    });
+
+    const overAccountLimit = new AbortController();
+    const waitingPaid = acquire(paid, overAccountLimit.signal);
+    await vi.waitFor(() => expect(adaptiveProviderLimiter.getSnapshot(account)?.waiting).toBe(1));
+    overAccountLimit.abort();
+    await expect(waitingPaid).rejects.toMatchObject({ name: "AbortError" });
+
+    freePermit.success();
+    paidPermits.forEach((permit) => permit.success());
+    expect(adaptiveProviderLimiter.getSnapshot(account)?.active).toBe(0);
+  });
+
+  it("releases the free-model permit and persists an account cooldown on non-OpenCode ai_sdk 429", async () => {
+    const sdkFree: ResolvedModelSnapshot = {
+      providerRecordId: "custom:openrouter",
+      provider: "openrouter",
+      backendKind: "ai_sdk",
+      modelId: "openrouter/model-free",
+    };
+    const sdkPaid: ResolvedModelSnapshot = { ...sdkFree, modelId: "openrouter/model-pro" };
+    const sdkAccount = providerQuotaScope(sdkFree);
+    const sdkModelScope = providerModelScope(sdkAccount, sdkFree.modelId);
+
+    const permit = await acquire(sdkFree);
+    expect(adaptiveProviderLimiter.getSnapshot(sdkModelScope)).toMatchObject({ ceiling: 1, active: 1 });
+    expect(adaptiveProviderLimiter.getSnapshot(sdkAccount)).toMatchObject({ ceiling: 5, active: 1 });
+
+    await permit.failure(new AIRateLimitError("limited", undefined, 120_000));
+
+    expect(adaptiveProviderLimiter.getSnapshot(sdkModelScope)).toMatchObject({ active: 0, cooldownUntil: 0 });
+    expect(adaptiveProviderLimiter.getSnapshot(sdkAccount)?.active).toBe(0);
+    expect(adaptiveProviderLimiter.getSnapshot(sdkAccount)?.cooldownUntil).toBeGreaterThan(Date.now());
+    expect(await state.repository.getProviderCooldown(sdkAccount)).toBeGreaterThan(Date.now());
+    await expect(acquire(sdkFree)).rejects.toMatchObject({ type: "rate_limit" });
+    await expect(acquire(sdkPaid)).rejects.toMatchObject({ type: "rate_limit" });
   });
 
   it("shares adaptive provider limiting across concurrent durable sessions", async () => {

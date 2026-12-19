@@ -122,10 +122,10 @@ export async function getCurrentMatchContext(): Promise<CurrentMatchContext | nu
   ]);
   if (!profileData || !config.model || !config.jobAnalysisModel) return null;
 
-  const [providerId, jobAnalysisProviderId] = await Promise.all([
-    resolveActiveProviderId(config.providerId),
-    resolveActiveProviderId(config.jobAnalysisProviderId),
-  ]);
+  const providerId = await resolveActiveProviderId(config.providerId);
+  const jobAnalysisProviderId = config.jobAnalysisProviderId === config.providerId
+    ? providerId
+    : await resolveActiveProviderId(config.jobAnalysisProviderId);
   if (!providerId || !jobAnalysisProviderId) return null;
 
   const candidateEvidence = enrichCandidateEvidence(buildCandidateEvidence(profileData));

@@ -73,6 +73,9 @@ export function persistWritingVariant(
   content: typeof aiGeneratedContent.$inferSelect;
   history: Array<typeof aiGenerationHistory.$inferSelect>;
 } {
+  const edit = input.parentVariant
+    ? calculateEditDistance(input.parentVariant.variant, input.text)
+    : { distance: null, ratio: null };
   return database.transaction((tx) => {
     const now = new Date();
     let content = tx.select().from(aiGeneratedContent).where(and(
@@ -96,9 +99,6 @@ export function persistWritingVariant(
       }).returning().get();
     }
     if (!content) throw new Error("Failed to create writing content");
-    const edit = input.parentVariant
-      ? calculateEditDistance(input.parentVariant.variant, input.text)
-      : { distance: null, ratio: null };
     const insertedVariant = tx.insert(aiGenerationHistory).values({
       contentId: content.id,
       variant: input.text,
@@ -128,7 +128,7 @@ export function persistWritingVariant(
       .orderBy(aiGenerationHistory.createdAt, aiGenerationHistory.id)
       .all();
     return { content: savedContent, history };
-  });
+  }, { behavior: "immediate" });
 }
 
 export function recordWritingVariantSignal(
@@ -175,5 +175,5 @@ export function recordWritingVariantSignal(
       )).run();
     }
     return true;
-  });
+  }, { behavior: "immediate" });
 }

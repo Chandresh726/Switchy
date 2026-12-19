@@ -1,6 +1,6 @@
 import { APICallError } from "ai";
 import { AIRateLimitError } from "@/lib/ai/shared/errors";
-import { eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -761,5 +761,40 @@ describe("generic local AI work repository", () => {
       matchStatus: "failed",
       errorCode: "aborted",
     });
+  });
+
+  it("chunks large matchSessionJobs inserts inside insertPipelineJobs without hitting SQLite variable limits", () => {
+    const { database } = harness.createDatabase();
+    const company = insertCompany(database);
+    // 8,200 rows * 4 binds/row = 32,800 binds, exceeding SQLite's 32,766 variable limit (8,191 rows).
+    const total = 8_200;
+    const jobIds: number[] = [];
+    database.transaction((tx) => {
+      for (let start = 0; start < total; start += 500) {
+        const batch = Array.from({ length: Math.min(500, total - start) }, (_, offset) => ({
+          companyId: company.id,
+          title: `Bulk role ${start + offset}`,
+          url: `https://example.test/bulk/${start + offset}`,
+        }));
+        jobIds.push(
+          ...tx.insert(jobs).values(batch).returning({ id: jobs.id }).all().map((row) => row.id)
+        );
+      }
+    });
+
+    const queued = enqueueMatchWork(database, {
+      id: "bulk-pipeline-session",
+      jobIds,
+      triggerSource: "manual",
+      companyId: company.id,
+    });
+
+    expect(queued.total).toBe(total);
+    const insertedCount = database
+      .select({ count: count() })
+      .from(matchSessionJobs)
+      .where(eq(matchSessionJobs.sessionId, "bulk-pipeline-session"))
+      .get()?.count;
+    expect(insertedCount).toBe(total);
   });
 });

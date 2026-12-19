@@ -232,7 +232,7 @@ export function createAIRunRepository(database: AIRunDatabase) {
         const row = tx.select({ value: settings.value }).from(settings).where(eq(settings.key, key)).get();
         const value = String(Math.max(Number(row?.value) || 0, until));
         tx.insert(settings).values({ key, value }).onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } }).run();
-      });
+      }, { behavior: "immediate" });
     },
     async recordModelCooldown(accountScope: string, modelId: string, until: number, accountWide = false): Promise<number> {
       return database.transaction((tx) => {
@@ -258,7 +258,7 @@ export function createAIRunRepository(database: AIRunDatabase) {
           }).run();
         }
         return sharedUntil;
-      });
+      }, { behavior: "immediate" });
     },
     async create(input: CreateAIRunInput): Promise<string> {
       const id = randomUUID();
