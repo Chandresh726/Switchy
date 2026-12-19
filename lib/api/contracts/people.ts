@@ -1,6 +1,12 @@
 import { z } from "zod";
 
-import { positiveIntegerIdSchema } from "./common";
+import {
+  paginationLimitSchema,
+  paginationOffsetSchema,
+  paginationQuerySchema,
+  paginationResponseSchema,
+  positiveIntegerIdSchema,
+} from "./common";
 
 const nullableIsoDateSchema = z.iso.datetime().nullable();
 
@@ -20,8 +26,8 @@ export const peopleListQuerySchema = z.object({
   starred: z.enum(["true", "false"]).optional(),
   active: z.enum(["true", "false", "all"]).optional(),
   unmatched: z.enum(["true", "false"]).optional(),
-  limit: z.coerce.number().int().positive().max(200).default(100),
-  offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
+  limit: paginationLimitSchema(200, 100),
+  offset: paginationOffsetSchema,
   sortBy: z.enum(["lastSeenAt", "fullName", "createdAt", "isStarred"]).default("lastSeenAt"),
   sortOrder: z.enum(["asc", "desc"]).default("desc"),
 });
@@ -29,14 +35,14 @@ export const peopleListQuerySchema = z.object({
 export const unmatchedCompaniesQuerySchema = z.object({
   summaryOnly: z.enum(["true", "false"]).optional(),
   search: z.string().trim().max(200).optional(),
-  limit: z.coerce.number().int().positive().max(200).default(100),
-  offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
+  limit: paginationLimitSchema(200, 100),
+  offset: paginationOffsetSchema,
 });
 
 export const unmatchedCompanyPeopleQuerySchema = z.object({
   companyNormalized: z.string().trim().min(1).max(500),
-  limit: z.coerce.number().int().positive().max(200).default(100),
-  offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
+  limit: paginationLimitSchema(200, 100),
+  offset: paginationOffsetSchema,
 });
 
 export const unmatchedCompanyPatchBodySchema = z.discriminatedUnion("action", [
@@ -65,29 +71,20 @@ export const manualPersonBodySchema = z.object({
   mappedCompanyId: positiveIntegerIdSchema.nullable().optional(),
 });
 
-export const peopleImportSessionsQuerySchema = z.object({
-  limit: z.coerce.number().int().positive().max(50).default(10),
-  offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
-});
+export const peopleImportSessionsQuerySchema = paginationQuerySchema(50, 10);
 
 export const peopleImportSessionDetailQuerySchema = z.object({
-  issueLimit: z.coerce.number().int().positive().max(200).default(100),
-  issueOffset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
+  issueLimit: paginationLimitSchema(200, 100),
+  issueOffset: paginationOffsetSchema,
 });
 
-export const peopleDuplicatesQuerySchema = z.object({
-  limit: z.coerce.number().int().positive().max(100).default(25),
-  offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
-});
+export const peopleDuplicatesQuerySchema = paginationQuerySchema(100, 25);
 
 export const personMergeBodySchema = z.object({
   duplicatePersonId: positiveIntegerIdSchema,
 });
 
-export const companyAliasesQuerySchema = z.object({
-  limit: z.coerce.number().int().positive().max(200).default(100),
-  offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
-});
+export const companyAliasesQuerySchema = paginationQuerySchema(200, 100);
 
 export const companyAliasPatchBodySchema = z.object({
   mappedCompanyId: positiveIntegerIdSchema,
@@ -191,12 +188,7 @@ const peopleImportSessionResponseSchema = z.object({
 });
 export const peopleImportSessionsResponseSchema = z.object({
   sessions: z.array(peopleImportSessionResponseSchema),
-  pagination: z.object({
-    total: z.number().int().nonnegative(),
-    limit: z.number().int().positive(),
-    offset: z.number().int().nonnegative(),
-    hasMore: z.boolean(),
-  }),
+  pagination: paginationResponseSchema,
 });
 const unmatchedSummarySchema = z.object({
   unmatchedCompanyCount: z.number().int().nonnegative(),

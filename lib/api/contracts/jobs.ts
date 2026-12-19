@@ -8,6 +8,8 @@ import {
 } from "@/lib/ai/artifacts/schemas";
 import { JOB_STATUSES } from "@/lib/jobs/status";
 
+import { paginationLimitSchema, paginationOffsetSchema } from "./common";
+
 export const jobStatusSchema = z.enum(JOB_STATUSES);
 
 const commaSeparated = <T extends z.ZodTypeAny>(item: T, maximum: number) =>
@@ -62,8 +64,8 @@ export const jobsQuerySchema = z
       .default("matchScore"),
     sortOrder: z.enum(["asc", "desc"]).default("desc"),
     includeTotal: z.enum(["true", "false"]).optional(),
-    offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
-    limit: z.coerce.number().int().positive().max(100).default(25),
+    offset: paginationOffsetSchema,
+    limit: paginationLimitSchema(100, 25),
   })
   .refine(
     ({ minScore, maxScore }) =>

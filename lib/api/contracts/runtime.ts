@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { paginationResponseSchema } from "./common";
+
 export const matchSessionQuerySchema = z.object({ summary: z.enum(["true"]).optional() });
 
 export const matchSessionParamsSchema = z.object({
@@ -87,12 +89,7 @@ export const matchSessionProgressResponseSchema = z.object({
   analysis: matchPhaseProgressSchema,
   matching: matchPhaseProgressSchema,
   jobs: z.array(matchJobProgressSchema),
-  jobPagination: z.object({
-    total: z.number().int().nonnegative(),
-    limit: z.number().int().positive(),
-    offset: z.number().int().nonnegative(),
-    hasMore: z.boolean(),
-  }),
+  jobPagination: paginationResponseSchema,
 });
 
 export type SchedulerStatusResponse = z.infer<typeof schedulerStatusResponseSchema>;

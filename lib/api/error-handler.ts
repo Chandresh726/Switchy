@@ -1,3 +1,4 @@
+import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -10,8 +11,10 @@ import type {
   ApiRequestContext,
 } from "./contracts/common";
 import { createApiRequestContext, withRequestIdHeader } from "./request-context";
+import { assertAppRequest } from "./request-guard";
 
 export { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
+export type IdRouteContext = { params: Promise<{ id: string }> };
 
 const AI_ERROR_STATUS_BY_TYPE: Partial<Record<AIError["type"], number>> = {
   provider_not_found: 404,
@@ -190,4 +193,36 @@ export function handleApiError(
     500,
     { context, headers: options.headers }
   );
+}
+
+interface ApiRouteOptions {
+  fallbackMessage: string;
+  fallbackCode: string;
+  mutate?: boolean;
+  status?: number;
+  headers?: HeadersInit;
+}
+
+export function apiRoute<TArgs extends [] | [context: unknown]>(
+  handler: (request: NextRequest, ...args: TArgs) => unknown,
+  options: ApiRouteOptions
+) {
+  return async (request: NextRequest, ...args: TArgs): Promise<NextResponse> => {
+    try {
+      if (options.mutate) assertAppRequest(request);
+      const result = await handler(request, ...args);
+      if (result instanceof NextResponse) return result;
+      return NextResponse.json(result, {
+        ...(options.status !== undefined ? { status: options.status } : {}),
+        ...(options.headers !== undefined ? { headers: options.headers } : {}),
+      });
+    } catch (error) {
+      return handleApiError(error, {
+        request,
+        fallbackMessage: options.fallbackMessage,
+        fallbackCode: options.fallbackCode,
+        ...(options.headers !== undefined ? { headers: options.headers } : {}),
+      });
+    }
+  };
 }

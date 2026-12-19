@@ -17,7 +17,6 @@ import {
   historyDetailQuerySchema,
   historyQuerySchema,
   matchHistoryDetailResponseSchema,
-  scrapeHistoryDetailQuerySchema,
 } from "@/lib/api/contracts/history";
 import { matchCompanyIdsBodySchema } from "@/lib/api/contracts/matching";
 import {
@@ -97,13 +96,12 @@ describe("shared API contracts", () => {
   it("bounds history and people pagination", () => {
     expect(historyQuerySchema.safeParse({ limit: "-1" }).success).toBe(false);
     expect(historyQuerySchema.safeParse({ limit: "101" }).success).toBe(false);
+    expect(historyQuerySchema.safeParse({ offset: "-1" }).success).toBe(false);
     expect(historyQuerySchema.safeParse({ offset: "not-a-number" }).success).toBe(false);
     expect(peopleListQuerySchema.safeParse({ limit: "201" }).success).toBe(false);
     expect(peopleListQuerySchema.safeParse({ offset: "-1" }).success).toBe(false);
     expect(historyDetailQuerySchema.safeParse({ logLimit: "101" }).success).toBe(false);
     expect(historyDetailQuerySchema.safeParse({ logOffset: "-1" }).success).toBe(false);
-    expect(scrapeHistoryDetailQuerySchema.safeParse({ limit: "101" }).success).toBe(false);
-    expect(scrapeHistoryDetailQuerySchema.safeParse({ offset: "-1" }).success).toBe(false);
     expect(peopleImportSessionsQuerySchema.safeParse({ limit: "51" }).success).toBe(false);
     expect(peopleImportSessionsQuerySchema.safeParse({ offset: "-1" }).success).toBe(false);
   });

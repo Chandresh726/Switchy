@@ -6,6 +6,8 @@ import {
   type AICapabilityGroup,
 } from "@/lib/ai/runtime/capability-groups";
 
+import { paginationQuerySchema, paginationResponseSchema } from "./common";
+
 export const aiUsageQuerySchema = z.object({
   days: z.enum(["7", "30", "all"]).default("7").transform((value) => (
     value === "all" ? value : Number(value) as 7 | 30
@@ -104,10 +106,7 @@ const generatedContentSchema = z.object({
   companyLogoUrl: z.string().nullable().optional(),
 });
 
-export const aiHistoryQuerySchema = z.object({
-  limit: z.coerce.number().int().positive().max(100).default(25),
-  offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
-});
+export const aiHistoryQuerySchema = paginationQuerySchema(100, 25);
 const aiHistorySummarySchema = generatedContentSchema.pick({
   id: true, jobId: true, type: true, currentVariantId: true, updatedAt: true,
   jobTitle: true, companyName: true, companyLogoUrl: true,
@@ -119,7 +118,7 @@ const aiHistorySummarySchema = generatedContentSchema.pick({
 });
 export const aiHistoryResponseSchema = z.object({
   contents: z.array(aiHistorySummarySchema),
-  pagination: z.object({ total: z.number().int().nonnegative(), limit: z.number().int().positive(), offset: z.number().int().nonnegative(), hasMore: z.boolean() }),
+  pagination: paginationResponseSchema,
 });
 export type AIHistorySummary = z.infer<typeof aiHistorySummarySchema>;
 export const aiContentEnvelopeSchema = z.object({ exists: z.boolean(), content: generatedContentSchema.nullable() });

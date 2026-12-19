@@ -3,12 +3,15 @@ import { z } from "zod";
 import { ResumeDataSchema } from "@/lib/ai/resume/contracts";
 
 import { aiRunSummarySchema } from "./ai";
+import {
+  paginationLimitSchema,
+  paginationOffsetSchema,
+  paginationQuerySchema,
+  paginationResponseSchema,
+} from "./common";
 import { matchJobProgressSchema, matchPhaseProgressSchema } from "./runtime";
 
-export const historyQuerySchema = z.object({
-  limit: z.coerce.number().int().positive().max(100).default(50),
-  offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
-});
+export const historyQuerySchema = paginationQuerySchema(100, 50);
 export const historyIdParamsSchema = z.object({
   id: z.string().trim().min(1).max(200),
 });
@@ -30,28 +33,13 @@ const resumeHistoryIdSchema = z.string().trim().min(1).max(300).transform(
 export const resumeHistoryIdParamsSchema = z.object({
   id: resumeHistoryIdSchema,
 });
-export const scrapeHistoryQuerySchema = historyQuerySchema.extend({
-  limit: historyQuerySchema.shape.limit.default(20),
-});
-export const resumeHistoryQuerySchema = historyQuerySchema.extend({
-  limit: historyQuerySchema.shape.limit.default(20),
-});
+export const scrapeHistoryQuerySchema = paginationQuerySchema(100, 20);
+export const resumeHistoryQuerySchema = paginationQuerySchema(100, 20);
 export const historyDetailQuerySchema = z.object({
-  logLimit: z.coerce.number().int().positive().max(100).default(50),
-  logOffset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
-  workLimit: z.coerce.number().int().positive().max(100).default(50),
-  workOffset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
-});
-export const scrapeHistoryDetailQuerySchema = z.object({
-  limit: historyQuerySchema.shape.limit,
-  offset: historyQuerySchema.shape.offset,
-});
-
-const paginationResponseSchema = z.object({
-  total: z.number().int().nonnegative(),
-  limit: z.number().int().positive(),
-  offset: z.number().int().nonnegative(),
-  hasMore: z.boolean(),
+  logLimit: paginationLimitSchema(100, 50),
+  logOffset: paginationOffsetSchema,
+  workLimit: paginationLimitSchema(100, 50),
+  workOffset: paginationOffsetSchema,
 });
 
 const scrapeSessionSchema = z.object({
@@ -96,12 +84,7 @@ const matchSessionSchema = z.object({
 
 export const scrapeHistoryListResponseSchema = z.object({
   sessions: z.array(scrapeSessionSchema),
-  pagination: z.object({
-    total: paginationResponseSchema.shape.total,
-    limit: paginationResponseSchema.shape.limit,
-    offset: paginationResponseSchema.shape.offset,
-    hasMore: paginationResponseSchema.shape.hasMore,
-  }),
+  pagination: paginationResponseSchema,
   stats: z.object({
     totalSessions: z.number().int().nonnegative(),
     completedSessions: z.number().int().nonnegative().default(0),

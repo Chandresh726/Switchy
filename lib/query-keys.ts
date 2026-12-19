@@ -24,7 +24,6 @@ import {
   historyDetailQuerySchema,
   historyQuerySchema,
   resumeHistoryQuerySchema,
-  scrapeHistoryDetailQuerySchema,
   scrapeHistoryQuerySchema,
 } from "@/lib/api/contracts/history";
 import { jobsQuerySchema } from "@/lib/api/contracts/jobs";
@@ -203,7 +202,7 @@ export const queryKeys = {
     detailRoot: (id: string) => ["history", "scrape", "detail", id] as const,
     detail: (id: string, params: ScrapeHistoryDetailQueryInput = {}) => [
       ...queryKeys.scrapeHistory.detailRoot(id),
-      canonicalSchemaParams(scrapeHistoryDetailQuerySchema, params),
+      canonicalSchemaParams(historyQuerySchema, params),
     ] as const,
   },
   resumeHistory: {
@@ -415,6 +414,18 @@ export const cacheOwnership = {
       queryKeys.runtime.unmatchedJobs(),
       queryKeys.ai.usages(),
     ]);
+  },
+
+  aiContentMutation(
+    queryClient: QueryClient,
+    context: { affectsUsage?: boolean } = {}
+  ): Promise<void> {
+    const keys: QueryKey[] = [
+      queryKeys.ai.history(),
+      queryKeys.ai.contents(),
+    ];
+    if (context.affectsUsage) keys.push(queryKeys.ai.usages());
+    return invalidateMany(queryClient, keys);
   },
 
   clearAIContent(queryClient: QueryClient): Promise<void> {
