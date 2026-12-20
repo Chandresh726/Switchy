@@ -249,6 +249,7 @@ export async function startSwitchyProcess({
     stdio: foreground
       ? "inherit"
       : ["ignore", logHandle!.fd, logHandle!.fd],
+    windowsHide: !foreground,
   });
   const exited = new Promise<void>((resolve, reject) => {
     child.once("error", reject);

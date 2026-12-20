@@ -320,7 +320,7 @@ await writeFile(
     version: releasePackageJson.version,
     target,
     lifecycleProtocol: 2,
-    browserMode: "headless-shell",
+    browserMode: target.startsWith("win32-") ? "chromium" : "headless-shell",
     nodeVersion: process.versions.node,
     builtAt: new Date().toISOString(),
   }, null, 2)}\n`

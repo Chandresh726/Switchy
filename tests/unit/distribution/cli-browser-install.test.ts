@@ -9,7 +9,7 @@ import { ensurePlaywrightBrowser } from "../../../packages/cli/src/runtime";
 
 const tempDirs = createTempDirectoryTracker("switchy-browser-install-");
 
-it.each(["headless-shell", "legacy", undefined])("installs browser mode %s with backward compatible arguments", async (browserMode) => {
+it.each(["headless-shell", "chromium", "legacy", undefined])("installs browser mode %s with backward compatible arguments", async (browserMode) => {
   const root = await tempDirs.create();
   const runtime = path.join(root, "runtime");
   await mkdir(path.join(runtime, "node_modules/playwright"), { recursive: true });

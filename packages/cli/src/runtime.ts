@@ -20,6 +20,7 @@ async function run(
       cwd: options.cwd,
       env: options.env,
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     });
     let output = Buffer.alloc(0);
     const collect = (chunk: Buffer) => { output = Buffer.concat([output, chunk]).subarray(-64 * 1024); };

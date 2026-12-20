@@ -92,11 +92,17 @@ abstract class PlaywrightBrowserClient implements IBrowserClient {
     let browser: Browser;
     try {
       browser = await chromium.launch({
-      headless: this.config.headless,
-      args: [
-        "--disable-blink-features=AutomationControlled",
-        "--disable-features=IsolateOrigins,site-per-process",
-      ],
+        headless: this.config.headless,
+        // On Windows, chrome-headless-shell.exe is a console-subsystem (CUI) binary
+        // and pops up a blank terminal window when launched from a detached server.
+        // Using channel: "chromium" runs GUI-subsystem chrome.exe with --headless=new.
+        ...(process.platform === "win32" && this.config.headless
+          ? { channel: "chromium" as const }
+          : {}),
+        args: [
+          "--disable-blink-features=AutomationControlled",
+          "--disable-features=IsolateOrigins,site-per-process",
+        ],
       });
     } catch (error) {
       releasePermit();
