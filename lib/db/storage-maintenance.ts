@@ -107,10 +107,27 @@ export function runStorageMaintenance(
     `).get() as { id: string } | undefined;
     const latestSnapshotId = latestSnapshotRow?.id ?? null;
 
-    const obsoleteMatchWhere = latestSnapshotId
-      ? `
-        (
-          job_id IN (
+    sqlite.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS _sm_obsolete_match_ids (id TEXT PRIMARY KEY);
+      DELETE FROM _sm_obsolete_match_ids;
+    `);
+
+    if (latestSnapshotId) {
+      sqlite.prepare(`
+        WITH latest_applied AS (
+          SELECT id FROM (
+            SELECT
+              mr.id,
+              ROW_NUMBER() OVER (PARTITION BY mr.job_id ORDER BY mr.created_at DESC, mr.rowid DESC) AS rn
+            FROM match_results mr
+            INNER JOIN jobs j ON j.id = mr.job_id
+            WHERE j.status = 'applied'
+          )
+          WHERE rn = 1
+        )
+        INSERT OR IGNORE INTO _sm_obsolete_match_ids (id)
+        SELECT id FROM match_results
+        WHERE job_id IN (
             SELECT id FROM jobs
             WHERE status IN ('archived', 'rejected')
               AND COALESCE(archived_at, updated_at, discovered_at) < @archiveCutoff
@@ -118,42 +135,34 @@ export function runStorageMaintenance(
           OR (
             candidate_snapshot_id IS NOT NULL
             AND candidate_snapshot_id != @latestSnapshotId
-            AND id NOT IN (
-              SELECT mr_latest.id
-              FROM match_results mr_latest
-              INNER JOIN jobs j_applied ON j_applied.id = mr_latest.job_id AND j_applied.status = 'applied'
-              WHERE mr_latest.id = (
-                SELECT mr2.id FROM match_results mr2
-                WHERE mr2.job_id = mr_latest.job_id
-                ORDER BY mr2.created_at DESC, mr2.rowid DESC
-                LIMIT 1
-              )
-            )
+            AND id NOT IN (SELECT id FROM latest_applied)
           )
-        )
-      `
-      : `
-        job_id IN (
+      `).run({ archiveCutoff: archiveCutoffSec, latestSnapshotId });
+    } else {
+      sqlite.prepare(`
+        INSERT OR IGNORE INTO _sm_obsolete_match_ids (id)
+        SELECT id FROM match_results
+        WHERE job_id IN (
           SELECT id FROM jobs
           WHERE status IN ('archived', 'rejected')
             AND COALESCE(archived_at, updated_at, discovered_at) < @archiveCutoff
         )
-      `;
-
-    const matchParams = { archiveCutoff: archiveCutoffSec, latestSnapshotId };
+      `).run({ archiveCutoff: archiveCutoffSec });
+    }
 
     // Null match_logs.match_result_id first to satisfy its FK before deleting match_results.
     sqlite.prepare(`
       UPDATE match_logs
       SET match_result_id = NULL
-      WHERE match_result_id IN (
-        SELECT id FROM match_results WHERE ${obsoleteMatchWhere}
-      )
-    `).run(matchParams);
+      WHERE match_result_id IN (SELECT id FROM _sm_obsolete_match_ids)
+    `).run();
 
     const matchResultsDeleted = sqlite.prepare(`
-      DELETE FROM match_results WHERE ${obsoleteMatchWhere}
-    `).run(matchParams).changes;
+      DELETE FROM match_results
+      WHERE id IN (SELECT id FROM _sm_obsolete_match_ids)
+    `).run().changes;
+
+    sqlite.exec(`DROP TABLE IF EXISTS _sm_obsolete_match_ids;`);
 
     // 4. Prune orphaned and archived-only job_analyses not referenced by any kept match_result.
     const jobAnalysesDeleted = sqlite.prepare(`
