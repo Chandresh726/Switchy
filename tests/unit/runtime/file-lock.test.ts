@@ -131,4 +131,52 @@ describe("withDirectoryLock", () => {
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     expect(readdirMock).toHaveBeenCalledTimes(5);
   });
+
+  it("reclaims a stale lock and acquires immediately even when timeoutMs is 0", async () => {
+    const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    renameMock.mockImplementation(actualFs.rename);
+    const tempDir = await tempDirs.create("switchy-lock-stale-zero-");
+    const lockPath = path.join(tempDir, "supervisor.lock");
+    await mkdir(lockPath);
+    await writeFile(
+      path.join(lockPath, "owner-00000000-0000-0000-0000-000000000000.json"),
+      JSON.stringify({ pid: 2_147_483_647, token: "stale" })
+    );
+
+    const value = await withDirectoryLock(lockPath, async () => "acquired-after-reclaim", {
+      timeoutMs: 0,
+    });
+
+    expect(value).toBe("acquired-after-reclaim");
+  });
+
+  it("retries transient win32 EPERM from readdir during stale-lock reclaim when timeoutMs is 0", async () => {
+    const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    renameMock.mockImplementation(actualFs.rename);
+    const tempDir = await tempDirs.create("switchy-lock-readdir-zero-");
+    const lockPath = path.join(tempDir, "supervisor.lock");
+    await mkdir(lockPath);
+    await writeFile(
+      path.join(lockPath, "owner-00000000-0000-0000-0000-000000000000.json"),
+      JSON.stringify({ pid: 2_147_483_647, token: "stale" })
+    );
+    Object.defineProperty(process, "platform", {
+      value: "win32",
+      configurable: true,
+    });
+
+    const epermError = Object.assign(new Error("operation not permitted"), {
+      code: "EPERM",
+    });
+    readdirMock
+      .mockRejectedValueOnce(epermError)
+      .mockImplementation(actualFs.readdir);
+
+    const value = await withDirectoryLock(lockPath, async () => "reclaimed-zero", {
+      timeoutMs: 0,
+    });
+
+    expect(value).toBe("reclaimed-zero");
+    expect(readdirMock).toHaveBeenCalledTimes(2);
+  });
 });

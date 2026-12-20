@@ -1,7 +1,7 @@
 import { watch } from "node:fs";
 import { mkdir } from "node:fs/promises";
 
-import { LockBusyError, readJsonFile, withDirectoryLock } from "./files.js";
+import { isDirectoryLockHeld, LockBusyError, readJsonFile, withDirectoryLock } from "./files.js";
 import { lifecycleTick } from "./lifecycle-manager.js";
 import { lifecycleFiles } from "./lifecycle-state.js";
 import { ensureSwitchyDirectories, getSwitchyPaths } from "./paths.js";
@@ -63,7 +63,10 @@ export async function serveLifecycle(login: boolean): Promise<20 | 21> {
       }
     }, { timeoutMs: 0 });
   } catch (error) {
-    if (error instanceof LockBusyError) return 20;
+    if (error instanceof LockBusyError) {
+      if (await isDirectoryLockHeld(files.supervisorLock)) return 20;
+      console.error("Switchy lifecycle: supervisor lock busy without an active owner:", error.message);
+    }
     throw error;
   }
 }

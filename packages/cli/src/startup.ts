@@ -199,7 +199,7 @@ async function setWindowsStartup(paths: SwitchyPaths, enabled: boolean): Promise
       $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
       $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
       $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
-      $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+      $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
       $action = New-ScheduledTaskAction -Execute ${psString(powershell)} -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${encodedLaunch}' -WorkingDirectory ${psString(paths.root)}
       Register-ScheduledTask -TaskName $name -Description $description -Principal $principal -Trigger $trigger -Settings $settings -Action $action -Force | Out-Null
     `;

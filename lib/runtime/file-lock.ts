@@ -9,6 +9,7 @@ export { processIsAlive } from "./process-identity";
 
 const LOCK_TIMEOUT_MS = 60_000;
 const INVALID_LOCK_GRACE_MS = 30_000;
+const MAX_POST_RECLAIM_RETRIES = 2;
 const WIN32_READDIR_RETRY_DELAYS_MS = [15, 30, 60, 100];
 const OWNER_FILE = /^owner(?:-[a-f0-9-]+)?\.json$/u;
 
@@ -60,7 +61,8 @@ async function removeEmptyDirectory(directory: string): Promise<void> {
 
 async function readLockDirectoryForReclaim(
   lockPath: string,
-  deadline: number
+  deadline: number,
+  boundedNoWait: boolean
 ): Promise<string[] | null> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -69,20 +71,28 @@ async function readLockDirectoryForReclaim(
       const errno = error as NodeJS.ErrnoException;
       if (errno.code === "ENOENT") return null;
       const delayMs = WIN32_READDIR_RETRY_DELAYS_MS[attempt];
-      const remainingMs = deadline - Date.now();
-      if (!isTransientWin32DirectoryError(errno) || delayMs === undefined || remainingMs <= 0) {
+      if (!isTransientWin32DirectoryError(errno) || delayMs === undefined) {
         throw error;
       }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, remainingMs)));
+      const remainingMs = deadline - Date.now();
+      if (!boundedNoWait && remainingMs <= 0) {
+        throw error;
+      }
+      const waitMs = boundedNoWait ? delayMs : Math.min(delayMs, remainingMs);
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }
 }
 
-async function reclaimStaleLock(lockPath: string, deadline: number): Promise<void> {
-  const names = await readLockDirectoryForReclaim(lockPath, deadline);
-  if (names === null) return;
+async function reclaimStaleLock(
+  lockPath: string,
+  deadline: number,
+  boundedNoWait: boolean
+): Promise<boolean> {
+  const names = await readLockDirectoryForReclaim(lockPath, deadline, boundedNoWait);
+  if (names === null) return true;
   const lockStats = await stat(lockPath).catch(() => null);
-  if (names.length === 0 && lockStats && Date.now() - lockStats.mtimeMs < INVALID_LOCK_GRACE_MS) return;
+  if (names.length === 0 && lockStats && Date.now() - lockStats.mtimeMs < INVALID_LOCK_GRACE_MS) return false;
   for (const name of names) {
     if (!OWNER_FILE.test(name)) continue;
     const ownerPath = path.join(lockPath, name);
@@ -98,6 +108,7 @@ async function reclaimStaleLock(lockPath: string, deadline: number): Promise<voi
   // Never recursively remove a published lock. A competing reclaimer may
   // already have acquired it; its unique owner file makes rmdir fail safely.
   await removeEmptyDirectory(lockPath);
+  return !(await stat(lockPath).catch(() => null));
 }
 
 export async function removeFile(filePath: string): Promise<void> {
@@ -128,6 +139,8 @@ export async function withDirectoryLock<T>(
       { mode: 0o600 }
     );
     const deadline = Date.now() + timeoutMs;
+    const boundedNoWait = timeoutMs <= 0;
+    let postReclaimRetries = 0;
     while (true) {
       try {
         // Publish a populated directory atomically, with no ownerless window.
@@ -142,8 +155,9 @@ export async function withDirectoryLock<T>(
             throw error;
           }
         } else {
-          await reclaimStaleLock(lockPath, deadline);
-          if (!(await stat(lockPath).catch(() => null)) && Date.now() < deadline) {
+          const reclaimed = await reclaimStaleLock(lockPath, deadline, boundedNoWait);
+          if (reclaimed && (Date.now() < deadline || postReclaimRetries < MAX_POST_RECLAIM_RETRIES)) {
+            postReclaimRetries += 1;
             continue;
           }
         }
