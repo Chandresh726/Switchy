@@ -2,7 +2,7 @@
   {
     "name": "Rippling",
     "careersUrl": "https://www.rippling.com/en-IN/careers/open-roles",
-    "logoUrl": "https://rippling2.imgix.net/RipplingGoogleAvatar_250.png",
+    "logoUrl": "https://www.rippling.com/favicons/favicon-96x96.png",
     "platform": "rippling",
     "isActive": true
   },
@@ -32,7 +32,7 @@
   {
     "name": "Google",
     "careersUrl": "https://www.google.com/about/careers/applications/jobs/results?src=Online%2FLinkedIn%2Flinkedin_us&q=%22Software%20Engineer%22&location=India&target_level=EARLY&target_level=MID&degree=BACHELORS",
-    "logoUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c1/Google_%22G%22_logo.svg/3840px-Google_%22G%22_logo.svg.png",
+    "logoUrl": "https://www.google.com/favicon.ico",
     "platform": "google",
     "isActive": true
   },
@@ -47,7 +47,7 @@
   {
     "name": "Crunchyroll",
     "careersUrl": "https://www.crunchyroll.com/about/jobs",
-    "logoUrl": "https://upload.wikimedia.org/wikipedia/commons/0/08/Crunchyroll_Logo.png",
+    "logoUrl": "https://www.google.com/s2/favicons?domain=crunchyroll.com&sz=128",
     "platform": "greenhouse",
     "boardToken": "crunchyroll",
     "isActive": true
@@ -333,10 +333,10 @@
   },
   {
     "name": "Apollo.io",
-    "careersUrl": "https://job-boards.greenhouse.io/apolloio",
+    "careersUrl": "https://jobs.ashbyhq.com/apollo",
     "logoUrl": "https://www.google.com/s2/favicons?domain=apollo.io&sz=128",
-    "platform": "greenhouse",
-    "boardToken": "apolloio",
+    "platform": "ashby",
+    "boardToken": "apollo",
     "isActive": true
   },
   {
@@ -390,7 +390,7 @@
   {
     "name": "Tide",
     "careersUrl": "https://job-boards.greenhouse.io/tide?offices%5B%5D=4052070003",
-    "logoUrl": "https://media.instahyre.com/images/profile/base/employer/17979/5d17d2a224/0.webp",
+    "logoUrl": "https://www.tide.co/favicon-96x96.png",
     "platform": "greenhouse",
     "boardToken": "tide",
     "isActive": true
@@ -604,7 +604,7 @@
   {
     "name": "Hopper",
     "careersUrl": "https://jobs.ashbyhq.com/hopper?locationId=33867149-c00a-4eaf-87a7-e3679e89ea66",
-    "logoUrl": "https://www.google.com/s2/favicons?domain=hopper.com&sz=128",
+    "logoUrl": "https://images.ctfassets.net/e2xvpak6j0p2/3o4bZTzHqJiftmtcOVp8rl/99a20f9fa0d204c10eb41b6860ea3eda/Hopper-Logo-Horizontal_Coral.svg",
     "platform": "ashby",
     "boardToken": "hopper",
     "isActive": true

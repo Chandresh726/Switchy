@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { AIUsageOverview } from "@/components/history/ai-usage-overview";
 import { AIRunTelemetry } from "@/components/history/shared/ai-run-telemetry";
 import { StatusRail } from "@/components/history/shared/session-primitives";
@@ -132,18 +133,13 @@ function AIHistoryCard({ content, isDeleting, onClick, onDelete }: AIHistoryCard
       >
         <div className="flex items-start gap-3">
           <div className="shrink-0">
-            {content.companyLogoUrl ? (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                src={content.companyLogoUrl}
-                alt={content.companyName || "Company"}
-                className="size-10 rounded-lg bg-muted object-contain p-1.5"
-              />
-            ) : (
-              <div className="flex size-10 items-center justify-center rounded-lg bg-muted text-sm font-medium text-muted-foreground">
-                {(content.companyName || "?").charAt(0).toUpperCase()}
-              </div>
-            )}
+            <CompanyLogo
+              name={content.companyName}
+              logoUrl={content.companyLogoUrl}
+              className="size-10 rounded-lg"
+              imageClassName="p-1.5"
+              fallbackClassName="text-sm font-medium"
+            />
           </div>
 
           <div className="flex min-w-0 flex-1 items-start justify-between gap-3">

@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { Button } from "@/components/ui/button";
 import { ApiErrorState } from "@/components/ui/api-error-state";
 import { Badge } from "@/components/ui/badge";
@@ -145,18 +146,13 @@ export default function JobDetailPage() {
             title={`View company details for ${job.company.name}`}
             aria-label={`View company details for ${job.company.name}`}
           >
-            {job.company.logoUrl ? (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                src={job.company.logoUrl}
-                alt={job.company.name}
-                className="h-16 w-16 rounded-lg bg-muted object-contain p-2"
-              />
-            ) : (
-              <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-muted text-2xl font-medium text-muted-foreground">
-                {job.company.name.charAt(0).toUpperCase()}
-              </div>
-            )}
+            <CompanyLogo
+              name={job.company.name}
+              logoUrl={job.company.logoUrl}
+              className="h-16 w-16 rounded-lg"
+              imageClassName="p-2"
+              fallbackClassName="text-2xl font-medium"
+            />
           </Link>
 
           <div className="flex-1">

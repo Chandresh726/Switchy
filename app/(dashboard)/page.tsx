@@ -20,6 +20,7 @@ import Link from "next/link";
 import { NewJobBadge } from "@/components/jobs/new-job-badge";
 import { UpdatedJobBadge } from "@/components/jobs/updated-job-badge";
 import { MatchBadge } from "@/components/jobs/match-badge";
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { Button } from "@/components/ui/button";
 import { ApiErrorState } from "@/components/ui/api-error-state";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -89,7 +90,6 @@ function StatCard({
   );
 }
 
-/* eslint-disable @next/next/no-img-element */
 function JobRow({
   job,
   currentTime,
@@ -116,17 +116,13 @@ function JobRow({
       className="group flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-2.5 transition-all hover:border-border hover:bg-card"
     >
       <div className="flex items-center gap-3 min-w-0 flex-1">
-        {job.company.logoUrl ? (
-          <img
-            src={job.company.logoUrl}
-            alt={job.company.name}
-            className="h-8 w-8 rounded-md bg-muted object-contain p-1"
-          />
-        ) : (
-          <div className="flex h-8 w-8 items-center justify-center rounded-md bg-muted text-xs font-medium text-muted-foreground">
-            {job.company.name.charAt(0).toUpperCase()}
-          </div>
-        )}
+        <CompanyLogo
+          name={job.company.name}
+          logoUrl={job.company.logoUrl}
+          className="h-8 w-8 rounded-md"
+          imageClassName="p-1"
+          fallbackClassName="text-xs font-medium"
+        />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h3 className="truncate text-sm font-medium text-foreground group-hover:text-emerald-400 transition-colors">

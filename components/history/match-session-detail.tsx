@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Sparkles, Target, Timer, XCircle } from "lucide-react";
 
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { AIRunTelemetry } from "@/components/history/shared/ai-run-telemetry";
 import { TRIGGER_LABELS } from "@/components/history/shared/constants";
 import { MatchSessionWait } from "@/components/history/shared/match-session-wait";
@@ -68,18 +69,13 @@ function MatchJobLogRow({ log }: { log: MatchLog }) {
       <StatusRail className={failed ? "bg-red-400" : "bg-emerald-400"} />
       <div className="py-3.5 pl-5 pr-4 sm:pl-6 sm:pr-5">
         <div className="flex items-start gap-3">
-          {log.companyLogoUrl ? (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              src={log.companyLogoUrl}
-              alt={log.companyName || "Company"}
-              className="size-10 shrink-0 rounded-lg bg-muted object-contain p-1.5"
-            />
-          ) : (
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-medium text-muted-foreground">
-              {(log.companyName || "?").charAt(0).toUpperCase()}
-            </div>
-          )}
+          <CompanyLogo
+            name={log.companyName}
+            logoUrl={log.companyLogoUrl}
+            className="size-10 shrink-0 rounded-lg"
+            imageClassName="p-1.5"
+            fallbackClassName="text-sm font-medium"
+          />
 
           <div className="min-w-0 flex-1">
             <div className="flex items-start justify-between gap-4">
