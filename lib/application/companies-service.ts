@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, notInArray, sql } from "drizzle-orm";
 
 import { logApiFailure, type ApiRequestContext } from "@/lib/api";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -302,7 +302,7 @@ export async function getCompanyOverview(id: number, now = new Date(), section: 
       rejectedJobs: sql<number>`coalesce(sum(case when ${jobs.status} = 'rejected' then 1 else 0 end), 0)`,
       archivedJobs: sql<number>`coalesce(sum(case when ${jobs.status} = 'archived' then 1 else 0 end), 0)`,
       jobsDiscoveredLast7Days: sql<number>`coalesce(sum(case when ${discoveredLast7Days} then 1 else 0 end), 0)`,
-      highMatchJobs: sql<number>`coalesce(sum(case when ${effectiveScore} >= 70 then 1 else 0 end), 0)`,
+      highMatchJobs: sql<number>`coalesce(sum(case when ${jobs.status} not in ('rejected', 'archived') and ${effectiveScore} >= 70 then 1 else 0 end), 0)`,
       lastJobDiscoveredAt: sql<number | null>`max(${jobs.discoveredAt})`,
     }).from(jobs).leftJoin(preferredMatchResults, preferredResultJoin).where(eq(jobs.companyId, id)),
     db.select({
@@ -343,7 +343,11 @@ export async function getCompanyOverview(id: number, now = new Date(), section: 
     }).from(matchSessions).where(eq(matchSessions.companyId, id)).orderBy(desc(matchSessions.startedAt), desc(matchSessions.id)).limit(20) : Promise.resolve([]),
     includeJobs ? db.select(companyJobWithMatchSelection).from(jobs)
       .leftJoin(preferredMatchResults, preferredResultJoin)
-      .where(and(eq(jobs.companyId, id), gte(effectiveScore, 70)))
+      .where(and(
+        eq(jobs.companyId, id),
+        notInArray(jobs.status, ["rejected", "archived"]),
+        gte(effectiveScore, 70)
+      ))
       .orderBy(desc(effectiveScore), desc(jobs.discoveredAt), desc(jobs.id))
       .limit(3) : Promise.resolve([]),
   ]);
