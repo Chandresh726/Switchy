@@ -1,5 +1,10 @@
 import { getMatcherConfig } from "@/lib/ai/matcher";
 import { dispatchPendingAIWork } from "@/lib/ai/work-items/dispatcher";
+import {
+  DrizzleStorageMaintenanceStore,
+  StorageMaintenanceService,
+  type StorageMaintenanceStore,
+} from "@/lib/db/storage-maintenance";
 import type { db } from "@/lib/db";
 import type { LocalLeasedWorkRunnerConfig } from "@/lib/runtime/leased-work-runner";
 import { processSingleton } from "@/lib/runtime/process-singleton";
@@ -45,6 +50,7 @@ interface ScrapingModuleConfig {
     projection?: ScrapeSessionProjectionStore;
     history?: ScrapeHistoryRetentionStore;
     staleJobs?: StaleJobArchiveStore;
+    storageMaintenance?: StorageMaintenanceStore;
   };
   dependencies?: Partial<ScrapePipelineDependencies>;
   httpClient?: Partial<HttpClientConfig>;
@@ -143,6 +149,11 @@ export function createLocalScrapeQueueService(
     ),
     staleJobArchival: new StaleJobArchivalService(
       config.stores?.staleJobs ?? new DrizzleStaleJobArchiveStore(config.database),
+      scrapingModule.settingsProvider,
+      config.dependencies?.now
+    ),
+    storageMaintenance: new StorageMaintenanceService(
+      config.stores?.storageMaintenance ?? new DrizzleStorageMaintenanceStore(config.database),
       scrapingModule.settingsProvider,
       config.dependencies?.now
     ),

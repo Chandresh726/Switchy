@@ -10,7 +10,8 @@ const DOWNLOAD_ARCHIVE_PATTERN =
   /^switchy-(\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?)-(?:darwin|linux|win32)-(?:arm64|x64)\.tar\.gz(?:\.part(?:\.json)?)?$/u;
 const INSTALL_DIRECTORY_PREFIX = ".install-";
 const UPDATE_SNAPSHOT_PREFIX = "update-";
-export const RETAINED_UPDATE_SNAPSHOTS = 3;
+const PREFLIGHT_SNAPSHOT_PREFIX = "windows-preflight-";
+export const RETAINED_UPDATE_SNAPSHOTS = 2;
 
 export interface PruneResult {
   versions: string[];
@@ -69,8 +70,19 @@ export async function pruneInstallArtifacts(
     result.downloads.push(entry.name);
   }
 
+  const snapshotEntries = await listEntries(paths.updateSnapshots);
+  for (const entry of snapshotEntries) {
+    if (entry.isDirectory() && entry.name.startsWith(PREFLIGHT_SNAPSHOT_PREFIX)) {
+      await rm(path.join(paths.updateSnapshots, entry.name), {
+        recursive: true,
+        force: true,
+      });
+      result.snapshots.push(entry.name);
+    }
+  }
+
   const snapshots = await Promise.all(
-    (await listEntries(paths.updateSnapshots))
+    snapshotEntries
       .filter((entry) =>
         entry.isDirectory() && entry.name.startsWith(UPDATE_SNAPSHOT_PREFIX)
       )

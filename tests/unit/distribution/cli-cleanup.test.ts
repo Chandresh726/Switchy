@@ -62,11 +62,13 @@ describe("Switchy CLI install cleanup", () => {
       await utimes(snapshot, modifiedAt, modifiedAt);
     }
     await mkdir(path.join(paths.updateSnapshots, "layout-v1-2026"));
+    await mkdir(path.join(paths.updateSnapshots, "windows-preflight-20261216-abc"));
 
     const result = await pruneInstallArtifacts(paths, ["1.2.0", null]);
 
-    expect(result.snapshots.sort()).toEqual(["update-0", "update-1"]);
-    expect(existsSync(path.join(paths.updateSnapshots, "update-4"))).toBe(true);
+    expect(result.snapshots.sort()).toEqual(["update-0", "update-1", "windows-preflight-20261216-abc"]);
+    expect(existsSync(path.join(paths.updateSnapshots, `update-${snapshotCount - 1}`))).toBe(true);
+    expect(existsSync(path.join(paths.updateSnapshots, "windows-preflight-20261216-abc"))).toBe(false);
     expect(existsSync(path.join(paths.updateSnapshots, "layout-v1-2026"))).toBe(true);
   });
 });

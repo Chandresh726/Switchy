@@ -1,0 +1,289 @@
+import { db } from "@/lib/db";
+import type { ScrapeSettingsProvider } from "@/lib/scraper/settings/provider";
+
+const DAY_MS = 24 * 60 * 60 * 1_000;
+const MAINTENANCE_INTERVAL_MS = DAY_MS;
+const DEFAULT_QUEUE_ITEM_RETENTION_DAYS = 3;
+const DEFAULT_ARCHIVED_DETAIL_RETENTION_DAYS = 30;
+const DEFAULT_TELEMETRY_RETENTION_DAYS = 30;
+const DEFAULT_INCREMENTAL_VACUUM_PAGES = 4_000;
+
+export interface StorageMaintenanceOptions {
+  now?: Date;
+  queueItemRetentionDays?: number;
+  archivedDetailRetentionDays?: number;
+  telemetryRetentionDays?: number;
+  incrementalVacuumPages?: number;
+  fullVacuum?: boolean;
+}
+
+export interface StorageMaintenanceResult {
+  queueItemsDeleted: number;
+  archivedDescriptionsCompacted: number;
+  matchResultsDeleted: number;
+  jobAnalysesDeleted: number;
+  matchSessionsDeleted: number;
+  aiWorkItemsDeleted: number;
+  aiCacheEventsDeleted: number;
+  aiRunsDeleted: number;
+  freelistBefore: number;
+  freelistAfter: number;
+}
+
+export interface StorageMaintenanceStore {
+  run(options?: StorageMaintenanceOptions): StorageMaintenanceResult;
+}
+
+type StorageMaintenanceSettingsSource = Pick<
+  ScrapeSettingsProvider,
+  "getHistoryRetentionDays"
+>;
+
+function toEpochSeconds(date: Date): number {
+  return Math.floor(date.getTime() / 1_000);
+}
+
+function clampDays(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+export function runStorageMaintenance(
+  database: typeof db = db,
+  options: StorageMaintenanceOptions = {}
+): StorageMaintenanceResult {
+  const sqlite = database.$client;
+  const now = options.now ?? new Date();
+  const queueDays = clampDays(
+    options.queueItemRetentionDays ?? DEFAULT_QUEUE_ITEM_RETENTION_DAYS,
+    1,
+    365
+  );
+  const archivedDetailDays = clampDays(
+    options.archivedDetailRetentionDays ?? DEFAULT_ARCHIVED_DETAIL_RETENTION_DAYS,
+    7,
+    3_650
+  );
+  const telemetryDays = clampDays(
+    options.telemetryRetentionDays ?? DEFAULT_TELEMETRY_RETENTION_DAYS,
+    7,
+    3_650
+  );
+
+  const queueCutoffSec = toEpochSeconds(new Date(now.getTime() - queueDays * DAY_MS));
+  const archiveCutoffSec = toEpochSeconds(new Date(now.getTime() - archivedDetailDays * DAY_MS));
+  const telemetryCutoffSec = toEpochSeconds(new Date(now.getTime() - telemetryDays * DAY_MS));
+
+  const freelistBefore = Number(sqlite.pragma("freelist_count", { simple: true }) ?? 0);
+
+  const counts = sqlite.transaction(() => {
+    // 1. Prune completed scrape queue items once their session is finished.
+    // Summaries remain in scraping_logs and scrape_sessions for the full retention window.
+    const queueItemsDeleted = sqlite.prepare(`
+      DELETE FROM scrape_queue_items
+      WHERE status IN ('completed', 'failed', 'cancelled')
+        AND COALESCE(completed_at, created_at) < ?
+        AND session_id NOT IN (
+          SELECT id FROM scrape_sessions WHERE status = 'in_progress'
+        )
+    `).run(queueCutoffSec).changes;
+
+    // 2. Strip descriptions from old archived jobs while keeping row metadata
+    // for URL/external_id deduplication. Never touch active, applied, interested,
+    // or jobs with generated AI content.
+    const archivedDescriptionsCompacted = sqlite.prepare(`
+      UPDATE jobs
+      SET description = NULL
+      WHERE status = 'archived'
+        AND description IS NOT NULL
+        AND COALESCE(archived_at, updated_at, discovered_at) < ?
+        AND id NOT IN (SELECT job_id FROM "aiGeneratedContent")
+    `).run(archiveCutoffSec).changes;
+
+    // 3. Prune match_results for old archived/rejected jobs and superseded
+    // candidate snapshots, always preserving the latest match on applied jobs.
+    const latestSnapshotRow = sqlite.prepare(`
+      SELECT id FROM candidate_snapshots ORDER BY created_at DESC, rowid DESC LIMIT 1
+    `).get() as { id: string } | undefined;
+    const latestSnapshotId = latestSnapshotRow?.id ?? null;
+
+    const obsoleteMatchWhere = latestSnapshotId
+      ? `
+        (
+          job_id IN (
+            SELECT id FROM jobs
+            WHERE status IN ('archived', 'rejected')
+              AND COALESCE(archived_at, updated_at, discovered_at) < @archiveCutoff
+          )
+          OR (
+            candidate_snapshot_id IS NOT NULL
+            AND candidate_snapshot_id != @latestSnapshotId
+            AND id NOT IN (
+              SELECT mr_latest.id
+              FROM match_results mr_latest
+              INNER JOIN jobs j_applied ON j_applied.id = mr_latest.job_id AND j_applied.status = 'applied'
+              WHERE mr_latest.id = (
+                SELECT mr2.id FROM match_results mr2
+                WHERE mr2.job_id = mr_latest.job_id
+                ORDER BY mr2.created_at DESC, mr2.rowid DESC
+                LIMIT 1
+              )
+            )
+          )
+        )
+      `
+      : `
+        job_id IN (
+          SELECT id FROM jobs
+          WHERE status IN ('archived', 'rejected')
+            AND COALESCE(archived_at, updated_at, discovered_at) < @archiveCutoff
+        )
+      `;
+
+    const matchParams = { archiveCutoff: archiveCutoffSec, latestSnapshotId };
+
+    // Null match_logs.match_result_id first to satisfy its FK before deleting match_results.
+    sqlite.prepare(`
+      UPDATE match_logs
+      SET match_result_id = NULL
+      WHERE match_result_id IN (
+        SELECT id FROM match_results WHERE ${obsoleteMatchWhere}
+      )
+    `).run(matchParams);
+
+    const matchResultsDeleted = sqlite.prepare(`
+      DELETE FROM match_results WHERE ${obsoleteMatchWhere}
+    `).run(matchParams).changes;
+
+    // 4. Prune orphaned and archived-only job_analyses not referenced by any kept match_result.
+    const jobAnalysesDeleted = sqlite.prepare(`
+      DELETE FROM job_analyses
+      WHERE id NOT IN (
+          SELECT job_analysis_id FROM match_results WHERE job_analysis_id IS NOT NULL
+        )
+        AND job_fingerprint NOT IN (
+          SELECT ai_fingerprint FROM jobs
+          WHERE ai_fingerprint IS NOT NULL
+            AND (
+              status NOT IN ('archived', 'rejected')
+              OR COALESCE(archived_at, updated_at, discovered_at) >= ?
+            )
+        )
+    `).run(archiveCutoffSec).changes;
+
+    // 5. Prune old AI & match telemetry while preserving runs referenced by kept artifacts.
+    const matchSessionsDeleted = sqlite.prepare(`
+      DELETE FROM match_sessions
+      WHERE status != 'in_progress'
+        AND COALESCE(completed_at, started_at) < ?
+    `).run(telemetryCutoffSec).changes;
+
+    const aiWorkItemsDeleted = sqlite.prepare(`
+      DELETE FROM ai_work_items
+      WHERE status IN ('completed', 'failed', 'cancelled')
+        AND COALESCE(completed_at, created_at) < ?
+    `).run(telemetryCutoffSec).changes;
+
+    const aiCacheEventsDeleted = sqlite.prepare(`
+      DELETE FROM ai_cache_events
+      WHERE created_at < ?
+    `).run(telemetryCutoffSec).changes;
+
+    const aiRunsDeleted = sqlite.prepare(`
+      DELETE FROM ai_runs
+      WHERE status != 'running'
+        AND COALESCE(completed_at, started_at) < ?
+        AND id NOT IN (SELECT ai_run_id FROM resumes WHERE ai_run_id IS NOT NULL)
+        AND id NOT IN (SELECT ai_run_id FROM job_analyses WHERE ai_run_id IS NOT NULL)
+        AND id NOT IN (SELECT adjudication_run_id FROM match_results WHERE adjudication_run_id IS NOT NULL)
+        AND id NOT IN (SELECT match_run_id FROM match_results WHERE match_run_id IS NOT NULL)
+        AND id NOT IN (SELECT ai_run_id FROM "aiGenerationHistory" WHERE ai_run_id IS NOT NULL)
+    `).run(telemetryCutoffSec).changes;
+
+    return {
+      queueItemsDeleted,
+      archivedDescriptionsCompacted,
+      matchResultsDeleted,
+      jobAnalysesDeleted,
+      matchSessionsDeleted,
+      aiWorkItemsDeleted,
+      aiCacheEventsDeleted,
+      aiRunsDeleted,
+    };
+  }).immediate();
+
+  // 6. Reclaim freed pages when possible.
+  if (options.fullVacuum) {
+    sqlite.pragma("auto_vacuum = INCREMENTAL");
+    sqlite.exec("VACUUM");
+    sqlite.pragma("wal_checkpoint(TRUNCATE)");
+  } else {
+    const autoVacuum = Number(sqlite.pragma("auto_vacuum", { simple: true }) ?? 0);
+    const pages = Math.max(
+      0,
+      Math.floor(options.incrementalVacuumPages ?? DEFAULT_INCREMENTAL_VACUUM_PAGES)
+    );
+    if (autoVacuum === 2 && pages > 0) {
+      sqlite.pragma(`incremental_vacuum(${pages})`);
+    }
+    sqlite.pragma("wal_checkpoint(PASSIVE)");
+  }
+
+  const freelistAfter = Number(sqlite.pragma("freelist_count", { simple: true }) ?? 0);
+
+  return {
+    ...counts,
+    freelistBefore,
+    freelistAfter,
+  };
+}
+
+export class DrizzleStorageMaintenanceStore implements StorageMaintenanceStore {
+  constructor(private readonly database: typeof db = db) {}
+
+  run(options?: StorageMaintenanceOptions): StorageMaintenanceResult {
+    return runStorageMaintenance(this.database, options);
+  }
+}
+
+export class StorageMaintenanceService {
+  private lastRunAt = 0;
+
+  constructor(
+    private readonly store: StorageMaintenanceStore,
+    private readonly settingsProvider: StorageMaintenanceSettingsSource,
+    private readonly now: () => Date = () => new Date()
+  ) {}
+
+  async maintainIfDue(): Promise<StorageMaintenanceResult | null> {
+    const now = this.now();
+    if (now.getTime() - this.lastRunAt < MAINTENANCE_INTERVAL_MS) return null;
+    try {
+      const retentionDays = await this.settingsProvider.getHistoryRetentionDays();
+      const result = this.store.run({
+        now,
+        telemetryRetentionDays: retentionDays,
+        archivedDetailRetentionDays: retentionDays,
+      });
+      this.lastRunAt = now.getTime();
+      const totalChanges =
+        result.queueItemsDeleted
+        + result.archivedDescriptionsCompacted
+        + result.matchResultsDeleted
+        + result.jobAnalysesDeleted
+        + result.matchSessionsDeleted
+        + result.aiWorkItemsDeleted
+        + result.aiCacheEventsDeleted
+        + result.aiRunsDeleted;
+      if (totalChanges > 0) {
+        console.log(
+          `[StorageMaintenanceService] Compacted storage: queue=${result.queueItemsDeleted}, descriptions=${result.archivedDescriptionsCompacted}, matchResults=${result.matchResultsDeleted}, analyses=${result.jobAnalysesDeleted}, matchSessions=${result.matchSessionsDeleted}, aiRuns=${result.aiRunsDeleted}`
+        );
+      }
+      return result;
+    } catch (error) {
+      console.error("[StorageMaintenanceService] Failed to run storage maintenance:", error);
+      return null;
+    }
+  }
+}

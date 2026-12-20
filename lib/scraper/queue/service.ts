@@ -9,6 +9,7 @@ import {
 } from "@/lib/runtime/health";
 import { HistoryRetentionService } from "@/lib/scraper/application/history-retention-service";
 import { StaleJobArchivalService } from "@/lib/scraper/application/stale-job-archival-service";
+import { StorageMaintenanceService } from "@/lib/db/storage-maintenance";
 import { ScrapeSessionProjector } from "@/lib/scraper/application/scrape-session-projector";
 import { ScrapeWorkHandler } from "@/lib/scraper/application/scrape-work-handler";
 import type { ScrapeFetchStateStore } from "@/lib/scraper/infrastructure/fetch-state";
@@ -58,6 +59,7 @@ export interface LocalScrapeQueueServiceDependencies {
   projector: ScrapeSessionProjector;
   historyRetention: HistoryRetentionService;
   staleJobArchival?: StaleJobArchivalService;
+  storageMaintenance?: StorageMaintenanceService;
   fetchState?: ScrapeFetchStateStore;
   settingsProvider: ScrapeSettingsProvider;
   deviceSleepInhibitor?: DeviceSleepInhibitor;
@@ -71,6 +73,7 @@ export class LocalScrapeQueueService {
   private readonly workHandler: ScrapeWorkHandler;
   private readonly historyRetention: HistoryRetentionService;
   private readonly staleJobArchival?: StaleJobArchivalService;
+  private readonly storageMaintenance?: StorageMaintenanceService;
   private readonly fetchState?: ScrapeFetchStateStore;
   private readonly deviceSleepInhibitor: DeviceSleepInhibitor;
   private readonly isDeviceAwake: () => Promise<boolean>;
@@ -88,6 +91,7 @@ export class LocalScrapeQueueService {
     this.workHandler = dependencies.workHandler;
     this.historyRetention = dependencies.historyRetention;
     this.staleJobArchival = dependencies.staleJobArchival;
+    this.storageMaintenance = dependencies.storageMaintenance;
     this.fetchState = dependencies.fetchState;
     this.deviceSleepInhibitor =
       dependencies.deviceSleepInhibitor ?? getActivitySleepInhibitor();
@@ -295,6 +299,7 @@ export class LocalScrapeQueueService {
     await this.projector.reconcileInProgressSessions();
     await this.historyRetention.pruneIfDue();
     await this.staleJobArchival?.archiveIfDue();
+    await this.storageMaintenance?.maintainIfDue();
     this.fetchState?.pruneIfDue?.();
     return summary;
   }

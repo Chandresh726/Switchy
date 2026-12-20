@@ -1,6 +1,6 @@
 {
   "name": "@chandresh726/switchy",
-  "version": "1.4.0-beta.3",
+  "version": "1.4.0-beta.4",
   "description": "Install, run, update, and stop the local-first Switchy application.",
   "license": "MIT",
   "type": "module",
