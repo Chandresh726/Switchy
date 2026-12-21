@@ -1,16 +1,40 @@
 name: Setup Node and pnpm
 description: Install pinned pnpm and Node.js with pnpm cache and frozen lockfile dependencies.
 
+inputs:
+  filter:
+    description: Optional pnpm --filter arguments to install only required workspace packages.
+    required: false
+    default: ""
+  install:
+    description: Whether to run pnpm install --frozen-lockfile and restore the pnpm store cache.
+    required: false
+    default: "true"
+  registry-url:
+    description: Optional npm registry URL for actions/setup-node.
+    required: false
+    default: ""
+
 runs:
   using: composite
   steps:
     - uses: pnpm/action-setup@v6.1.1
       with:
-        version: 12.23.0
         run_install: false
-    - uses: actions/setup-node@v7.1.0
+    - uses: actions/setup-node@v7.2.0
       with:
         node-version: 24.22.3
-        cache: pnpm
-    - run: pnpm install --frozen-lockfile
+        cache: ${{ inputs.install == 'true' && 'pnpm' || '' }}
+        registry-url: ${{ inputs.registry-url }}
+    - name: Disable Next.js telemetry
       shell: bash
+      run: echo "NEXT_TELEMETRY_DISABLED=1" >> "$GITHUB_ENV"
+    - name: Install dependencies
+      if: inputs.install == 'true'
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.filter }}" ]; then
+          pnpm install --frozen-lockfile ${{ inputs.filter }}
+        else
+          pnpm install --frozen-lockfile
+        fi

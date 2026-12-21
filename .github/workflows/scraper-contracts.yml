@@ -19,5 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: --filter .
       - name: Check bounded public listing contracts
         run: pnpm scraper:check-contracts

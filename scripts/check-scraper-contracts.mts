@@ -23,7 +23,11 @@ const browser: IBrowserClient = {
   close: async () => undefined,
 };
 let failed = false;
-for (const target of targets) {
+const results = new Array<string>(targets.length);
+let nextIndex = 0;
+const concurrency = Math.min(5, targets.length);
+
+async function checkTarget(target: Target): Promise<string> {
   const transport = new FetchHttpClient({ timeout: 10_000, retries: 0, maxConcurrencyPerHost: 2 });
   let requests = 0;
   let budgetExhausted = false;
@@ -51,11 +55,21 @@ for (const target of targets) {
   const error = result.outcome === "error" ? result.error : undefined;
   const contractFailure = error && ["parse_error", "invalid_url", "board_not_found"].includes(error.code);
   if (contractFailure) failed = true;
-  console.log(JSON.stringify({ platform: target.platform, requests, budgetExhausted,
+  return JSON.stringify({ platform: target.platform, requests, budgetExhausted,
     status: contractFailure ? "contract_failure" : error ? "inconclusive" : "compatible_sample",
     outcome: result.outcome, listingCompleteness: result.listingCompleteness,
     listings: result.outcome === "error" ? undefined : result.totalListings,
     issueCodes: result.outcome === "error" ? [result.error.code] : [...new Set(result.issues?.map((issue) => issue.code) ?? [])],
-  }));
+  });
 }
+
+await Promise.all(
+  Array.from({ length: concurrency }, async () => {
+    while (nextIndex < targets.length) {
+      const index = nextIndex++;
+      results[index] = await checkTarget(targets[index]);
+    }
+  })
+);
+for (const line of results) console.log(line);
 process.exitCode = failed ? 1 : 0;

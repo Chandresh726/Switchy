@@ -11,12 +11,12 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   static-analysis:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
@@ -29,10 +29,12 @@ jobs:
 
   tests-and-distribution:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: --filter . --filter @chandresh726/switchy
       - name: Test
         run: pnpm test:run
       - name: Typecheck CLI
@@ -42,10 +44,19 @@ jobs:
 
   application-build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: --filter . --filter @chandresh726/switchy
+      - uses: actions/cache@v6.1.0
+        with:
+          path: .next/cache
+          key: next-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('app/**', 'components/**', 'lib/**', 'next.config.ts') }}
+          restore-keys: |
+            next-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}-
+            next-cache-${{ runner.os }}-${{ runner.arch }}-
       - name: Audit all workspace dependencies
         run: pnpm audit
       - name: Build application
@@ -53,10 +64,19 @@ jobs:
 
   landing:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: --filter switchy-landing --filter switchy-demo-video
+      - uses: actions/cache@v6.1.0
+        with:
+          path: landing/.next/cache
+          key: landing-next-cache-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('landing/**') }}
+          restore-keys: |
+            landing-next-cache-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+            landing-next-cache-${{ runner.os }}-
       - name: Verify landing application
         run: pnpm landing:verify
       - name: Verify demo video
@@ -64,10 +84,19 @@ jobs:
 
   windows-runtime:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: --filter . --filter @chandresh726/switchy
+      - uses: actions/cache@v6.1.0
+        with:
+          path: .next/cache
+          key: next-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('app/**', 'components/**', 'lib/**', 'next.config.ts') }}
+          restore-keys: |
+            next-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}-
+            next-cache-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm cli:build
       - run: pnpm test:integration tests/integration/backend/cli-update-rollback.test.ts
       - run: pnpm build
