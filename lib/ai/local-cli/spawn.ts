@@ -48,6 +48,7 @@ export function spawnLocalCLI(
 ): ChildProcess {
   const invocation = resolveSpawnInvocation(executable, args);
   return spawn(invocation.command, invocation.args, {
+    windowsHide: true,
     ...options,
     shell: false,
   });

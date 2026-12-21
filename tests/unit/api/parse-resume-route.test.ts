@@ -9,10 +9,7 @@ const mocks = vi.hoisted(() => ({
   parseResumeWithProvenance: vi.fn(),
 }));
 
-vi.mock("@/lib/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api")>()),
-  assertAppRequest: mocks.assertAppRequest,
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: mocks.assertAppRequest }));
 vi.mock("@/lib/ai/resume/repository", () => ({ persistResumeVersion: vi.fn() }));
 vi.mock("@/lib/ai/resume/text-extraction", () => ({
   extractResumeText: mocks.extractResumeText,

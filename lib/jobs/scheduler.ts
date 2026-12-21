@@ -20,10 +20,6 @@ const DEFAULT_CRON = "0 */6 * * *";
 const SCHEDULER_ENABLED_KEY = "scheduler_enabled";
 const SCHEDULER_LAST_RUN_KEY = "scheduler.lastRun";
 const SCHEDULER_RECOVERY_STATE_KEY = "scheduler.recovery.v1";
-const SCHEDULER_PENDING_RECOVERY_KEY = "scheduler.pendingRecovery";
-const SCHEDULER_MISSED_COUNT_KEY = "scheduler.missedCount";
-const SCHEDULER_OLDEST_MISSED_RUN_KEY = "scheduler.oldestMissedRun";
-const SCHEDULER_LATEST_MISSED_RUN_KEY = "scheduler.latestMissedRun";
 const LOCK_REFRESH_INTERVAL_MS = 60 * 1000;
 const WATCHDOG_INTERVAL_MS = 120 * 1000;
 // node-cron treats a tick that fires later than this as missed. Its 1s default
@@ -41,6 +37,8 @@ interface SchedulerRuntimeState {
   currentCronExpression: string;
   missedExecutionHandler: ((context: TaskContext) => Promise<void>) | null;
   watchdogTimer: ReturnType<typeof setInterval> | null;
+  watchdogTickInFlight: boolean;
+  recoveryStateMigrated: boolean;
   bootRecoveryAttempted: boolean;
   consecutiveBatchFailures: number;
   batchRetryNotBefore: number | null;
@@ -56,6 +54,8 @@ const schedulerRuntime = globalSchedulerState.__switchySchedulerRuntime ??= {
   currentCronExpression: DEFAULT_CRON,
   missedExecutionHandler: null,
   watchdogTimer: null,
+  watchdogTickInFlight: false,
+  recoveryStateMigrated: false,
   bootRecoveryAttempted: false,
   consecutiveBatchFailures: 0,
   batchRetryNotBefore: null,
@@ -111,21 +111,6 @@ function parseRecoveryRecord(value: string | null): SchedulerRecoveryState | nul
   } catch {
     return null;
   }
-}
-
-function parseRecoveryState(values: Record<string, string | null>): SchedulerRecoveryState {
-  const pendingValue = values[SCHEDULER_PENDING_RECOVERY_KEY];
-  const missedCountValue = values[SCHEDULER_MISSED_COUNT_KEY];
-  const oldestValue = values[SCHEDULER_OLDEST_MISSED_RUN_KEY];
-  const latestValue = values[SCHEDULER_LATEST_MISSED_RUN_KEY];
-  const pendingMissedCount = pendingValue === "true"
-    ? Math.max(1, parseInt(missedCountValue ?? "1", 10) || 1)
-    : Math.max(0, parseInt(missedCountValue ?? "0", 10) || 0);
-  return {
-    pendingMissedCount,
-    oldestMissedRun: oldestValue ? new Date(oldestValue) : null,
-    latestMissedRun: latestValue ? new Date(latestValue) : null,
-  };
 }
 
 export interface SchedulerStatus extends SchedulerRecoveryState {
@@ -214,22 +199,8 @@ export function migrateSchedulerRecoveryState(): void {
         throw new Error("Scheduler recovery state is invalid");
       }
     } else {
-      const legacyKeys = [
-        SCHEDULER_PENDING_RECOVERY_KEY,
-        SCHEDULER_MISSED_COUNT_KEY,
-        SCHEDULER_OLDEST_MISSED_RUN_KEY,
-        SCHEDULER_LATEST_MISSED_RUN_KEY,
-      ];
-      const legacyValues = Object.fromEntries(legacyKeys.map((key) => [
-        key,
-        tx.select({ value: settings.value }).from(settings).where(eq(settings.key, key)).get()?.value ?? null,
-      ]));
-      const migrated = parseRecoveryState(legacyValues);
-      const serialized = serializeRecoveryState(migrated);
-      if (!parseRecoveryRecord(serialized)) {
-        throw new Error("Legacy scheduler recovery state is inconsistent");
-      }
       const updatedAt = new Date();
+      const serialized = serializeRecoveryState(EMPTY_RECOVERY_STATE);
       tx.insert(settings).values({
         key: SCHEDULER_RECOVERY_STATE_KEY,
         value: serialized,
@@ -239,15 +210,8 @@ export function migrateSchedulerRecoveryState(): void {
         set: { value: serialized, updatedAt },
       }).run();
     }
-    for (const key of [
-      SCHEDULER_PENDING_RECOVERY_KEY,
-      SCHEDULER_MISSED_COUNT_KEY,
-      SCHEDULER_OLDEST_MISSED_RUN_KEY,
-      SCHEDULER_LATEST_MISSED_RUN_KEY,
-    ]) {
-      tx.delete(settings).where(eq(settings.key, key)).run();
-    }
   }, { behavior: "immediate" });
+  schedulerRuntime.recoveryStateMigrated = true;
 }
 
 async function clearRecoveryState(): Promise<void> {
@@ -478,10 +442,22 @@ export async function recoverSchedulerOnBoot(
  * drains pending recovery without any frontend involvement. Never throws.
  */
 export async function runSchedulerWatchdogTick(requestId = "watchdog"): Promise<void> {
+  if (schedulerRuntime.watchdogTickInFlight) return;
+  schedulerRuntime.watchdogTickInFlight = true;
   try {
+    if (isUpdateMaintenance()) return;
+    if (!schedulerRuntime.recoveryStateMigrated) {
+      try {
+        migrateSchedulerRecoveryState();
+      } catch (error) {
+        console.error("[Scheduler] Watchdog failed to migrate scheduler recovery state:", error);
+        return;
+      }
+    }
     const isEnabled = await getSchedulerEnabled();
     if (!isEnabled) {
       if (schedulerRuntime.task) stopScheduler();
+      setSchedulerInitialization("ready");
       return;
     }
     if (!schedulerRuntime.task) {
@@ -493,11 +469,17 @@ export async function runSchedulerWatchdogTick(requestId = "watchdog"): Promise<
       }
     }
     if (schedulerRuntime.isRunning) return;
+    if (!schedulerRuntime.bootRecoveryAttempted) {
+      await recoverSchedulerOnBoot(new Date(), requestId);
+      return;
+    }
     const recoveryState = await getRecoveryState();
     if (recoveryState.pendingMissedCount <= 0) return;
     await recoverMissedSchedulerRuns(requestId);
   } catch (error) {
     console.error("[Scheduler] Watchdog tick failed:", error);
+  } finally {
+    schedulerRuntime.watchdogTickInFlight = false;
   }
 }
 
@@ -520,20 +502,6 @@ export async function getSchedulerStatus(): Promise<SchedulerStatus> {
     getSchedulerEnabled(),
     getRecoveryState(),
   ]);
-
-  if (!isEnabled && schedulerRuntime.task) {
-    stopScheduler();
-  }
-
-  if (isEnabled && !schedulerRuntime.task) {
-    try {
-      await startScheduler();
-    } catch (error) {
-      console.error("[Scheduler] Failed lazy-start while getting status:", error);
-    }
-  }
-
-  ensureSchedulerWatchdog();
 
   const nextRun = isEnabled ? calculateNextRun(persistedCron) : null;
 

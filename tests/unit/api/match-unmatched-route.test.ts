@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
+
 const mocks = vi.hoisted(() => ({
   assertAppRequest: vi.fn(),
-  handleApiError: vi.fn(),
   completeEmptyMatchSession: vi.fn(),
   getUnmatchedJobCount: vi.fn(),
   getUnmatchedJobIds: vi.fn(),
@@ -10,10 +11,7 @@ const mocks = vi.hoisted(() => ({
   queueMatchWork: vi.fn(),
 }));
 
-vi.mock("@/lib/api", () => ({
-  assertAppRequest: mocks.assertAppRequest,
-  handleApiError: mocks.handleApiError,
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: mocks.assertAppRequest }));
 vi.mock("@/lib/ai/matcher", () => ({
   getUnmatchedJobCount: mocks.getUnmatchedJobCount,
   getUnmatchedJobIds: mocks.getUnmatchedJobIds,
@@ -57,13 +55,9 @@ describe("match-unmatched route", () => {
       status: "completed",
       total: 0,
     });
-    const request = new Request("http://localhost/api/jobs/match-unmatched", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ days: 5 }),
-    });
-
-    const response = await POST(request);
+    const response = await POST(
+      createAuthenticatedRequest("/api/jobs/match-unmatched", { method: "POST", body: { days: 5 } })
+    );
 
     expect(response.status).toBe(202);
     expect(mocks.completeEmptyMatchSession).toHaveBeenCalledWith({
@@ -86,13 +80,9 @@ describe("match-unmatched route", () => {
       status: "queued",
       total: 2,
     });
-    const request = new Request("http://localhost/api/jobs/match-unmatched", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ days: 30 }),
-    });
-
-    const response = await POST(request);
+    const response = await POST(
+      createAuthenticatedRequest("/api/jobs/match-unmatched", { method: "POST", body: { days: 30 } })
+    );
 
     expect(mocks.getUnmatchedJobIds).toHaveBeenCalledWith({
       discoveredSince: new Date("2026-06-16T12:00:00.000Z"),

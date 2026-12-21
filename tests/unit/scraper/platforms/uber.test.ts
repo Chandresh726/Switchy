@@ -34,8 +34,8 @@ function createListingPayload(
           Category: job.category ?? null,
           Department: null,
           Organization: null,
-          otherWorkLocations: [],
-          secondaryLocations: [],
+          otherWorkLocations: [] as Array<{ LocationName?: string }>,
+          secondaryLocations: [] as Array<{ LocationName?: string }>,
         })),
       },
     ],
@@ -252,5 +252,149 @@ describe("UberScraper", () => {
     // A single failed detail degrades to a warning instead of failing the board.
     const detailWarning = "issues" in result ? result.issues?.[0]?.message : undefined;
     expect(detailWarning).toContain("listing data was retained");
+  });
+
+  it("retries empty Uber detail descriptions once and retains listing fallback if still empty", async () => {
+    let detailAttempts = 0;
+    const emptyDetail = {
+      count: 1,
+      items: [
+        {
+          Id: "1",
+          Title: "Role 1",
+          PrimaryLocation: "Bengaluru, Karnataka, India",
+          ExternalDescriptionStr: "",
+          ExternalResponsibilitiesStr: "",
+          ExternalQualificationsStr: "",
+          ShortDescriptionStr: "",
+          Category: "Engineering",
+        },
+      ],
+    };
+    const fetchMock = vi.fn(async (url: string) => {
+      if (new URL(url).pathname.endsWith("recruitingCEJobRequisitionDetails")) {
+        detailAttempts += 1;
+        return detailAttempts === 1
+          ? Response.json(emptyDetail)
+          : Response.json(createDetailPayload(1));
+      }
+      return Response.json(
+        createListingPayload([{ id: 1, title: "Role 1", category: "Engineering" }], 1, 0, 200)
+      );
+    });
+    const scraper = new UberScraper(createHttpClientStub({ fetch: fetchMock }), {
+      detailDelayMs: 0,
+    });
+
+    const recovered = await scraper.scrape("https://jobs.uber.com/en/jobs/");
+    expect(detailAttempts).toBe(2);
+    expect(recovered).toMatchObject({ outcome: "success", listingCompleteness: "complete" });
+    expect(recovered.jobs[0]?.description).toContain("Build dependable systems.");
+
+    let persistentEmptyAttempts = 0;
+    const stillEmptyScraper = new UberScraper(
+      createHttpClientStub({
+        fetch: vi.fn(async (url: string) => {
+          if (new URL(url).pathname.endsWith("recruitingCEJobRequisitionDetails")) {
+            persistentEmptyAttempts += 1;
+            return Response.json(emptyDetail);
+          }
+          return Response.json(
+            createListingPayload(
+              [
+                { id: 1, title: "Role 1", category: "Engineering" },
+                { id: 2, title: "Role 2", category: "Engineering" },
+              ],
+              2,
+              0,
+              200
+            )
+          );
+        }),
+      }),
+      { detailDelayMs: 0 }
+    );
+    const failed = await stillEmptyScraper.scrape("https://jobs.uber.com/en/jobs/");
+    expect(persistentEmptyAttempts).toBe(4);
+    expect(failed.outcome).toBe("partial");
+    expect(failed.jobs).toHaveLength(2);
+    expect(failed.jobs[0]?.description).toBeUndefined();
+    expect(failed.jobs[0]?.department).toBe("Engineering");
+  });
+
+  it("preserves and dedupes primary, secondary, and other work locations across listing and detail", async () => {
+    const listingPayload = createListingPayload(
+      [{ id: 1, title: "Staff Engineer", location: "Bengaluru, Karnataka, India" }],
+      1,
+      0,
+      200
+    );
+    listingPayload.items[0]!.requisitionList[0]!.secondaryLocations = [
+      { LocationName: "Hyderabad, Telangana, India" },
+      { LocationName: "bengaluru, karnataka, india" },
+    ];
+    listingPayload.items[0]!.requisitionList[0]!.otherWorkLocations = [
+      { LocationName: "San Francisco, CA, United States" },
+    ];
+    const detailPayload = {
+      ...createDetailPayload(1),
+      items: [
+        {
+          ...createDetailPayload(1).items[0],
+          PrimaryLocation: "Bengaluru, Karnataka, India",
+          secondaryLocations: [{ LocationName: "New York, NY, United States" }],
+          otherWorkLocations: [{ LocationName: "Hyderabad, Telangana, India" }],
+        },
+      ],
+    };
+
+    const scraper = new UberScraper(
+      createHttpClientStub({
+        fetch: vi.fn(async (url: string) =>
+          new URL(url).pathname.endsWith("recruitingCEJobRequisitionDetails")
+            ? Response.json(detailPayload)
+            : Response.json(listingPayload)
+        ),
+      }),
+      { detailDelayMs: 0 }
+    );
+
+    const result = await scraper.scrape("https://jobs.uber.com/en/jobs/");
+    expect(result.outcome).toBe("success");
+    expect(result.jobs[0]?.locations).toEqual([
+      "Bengaluru, Karnataka, India",
+      "Hyderabad, Telangana, India",
+      "New York, NY, United States",
+      "San Francisco, CA, United States",
+    ]);
+    expect(result.jobs[0]?.location).toBe(
+      "Bengaluru, Karnataka, India | Hyderabad, Telangana, India | New York, NY, United States | San Francisco, CA, United States"
+    );
+    expect(result.jobs[0]?.country).toContain("India");
+    expect(result.jobs[0]?.country).toContain("New York, NY, United States");
+    expect(result.jobs[0]?.country).toContain("San Francisco, CA, United States");
+  });
+
+  it("preserves Retry-After on initial listing 429", async () => {
+    const scraper = new UberScraper(
+      createHttpClientStub({
+        fetch: vi.fn(
+          async () =>
+            new Response("Too Many Requests", {
+              status: 429,
+              headers: { "Retry-After": "18" },
+            })
+        ),
+      })
+    );
+    await expect(scraper.scrape("https://jobs.uber.com/en/jobs/")).resolves.toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 18_000,
+        retryable: true,
+      },
+    });
   });
 });

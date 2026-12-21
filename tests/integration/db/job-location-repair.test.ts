@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { migrateLocalDatabase } from "@/lib/db/migrations";
 import { repairPlaceholderJobLocations } from "@/lib/db/job-location-repair";
@@ -19,6 +19,13 @@ describe("stored job location repair", () => {
       { companyId: company.id, title: "Actual", url: "https://example.com/actual", location: "New Delhi", sourceLocations: ["New Delhi", "Mumbai"] },
       { companyId: company.id, title: "Empty", url: "https://example.com/empty", location: null, sourceLocations: ["Hyderabad", "Bangalore"] },
     ]).returning().all();
+    const prepareSpy = vi.spyOn(database.$client, "prepare");
+    expect(repairPlaceholderJobLocations(database)).toBe(2);
+    const selectQueries = prepareSpy.mock.calls
+      .map(([sqlText]) => String(sqlText))
+      .filter((sqlText) => sqlText.trimStart().toLowerCase().startsWith("select "));
+    expect(selectQueries).toHaveLength(1);
+    prepareSpy.mockRestore();
     migrateLocalDatabase(database, `${process.cwd()}/drizzle`);
     expect(database.select().from(jobs).all()).toEqual(before.map((job) => {
       const location = job.title === "Repair" ? "New Delhi; Mumbai" : job.title === "Empty" ? "Hyderabad; Bangalore" : job.location;

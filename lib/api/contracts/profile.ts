@@ -2,16 +2,16 @@ import { z } from "zod";
 
 import { ResumeDataSchema, ResumeValidationWarningsSchema } from "@/lib/ai/resume/contracts";
 
-import { positiveIntegerIdSchema } from "./common";
+import { booleanStringSchema, numericIdParamsSchema, positiveIntegerIdSchema } from "./common";
 
 export const profileIdQuerySchema = z.object({ profileId: positiveIntegerIdSchema });
-export const childIdParamsSchema = z.object({ id: positiveIntegerIdSchema });
+export const childIdParamsSchema = numericIdParamsSchema;
 export const resumeUploadFormSchema = z.object({
   file: z.custom<File>(
     (value) => typeof File !== "undefined" && value instanceof File,
     "file must be an uploaded file"
   ),
-  autofill: z.enum(["true", "false"]).default("true")
+  autofill: booleanStringSchema.default("true")
     .transform((value) => value === "true"),
 });
 
@@ -26,6 +26,8 @@ export const skillUpdateBodySchema = skillCreateBodySchema
   .partial()
   .refine((value) => Object.keys(value).length > 0, "At least one field is required");
 
+const optionalUrlSchema = z.string().url().max(2_000).nullable().optional().or(z.literal(""));
+
 export const profileWriteBodySchema = z.object({
   name: z.string().trim().min(1).max(300),
   email: z.string().trim().email().max(320).nullable().optional().or(z.literal("")),
@@ -33,9 +35,9 @@ export const profileWriteBodySchema = z.object({
   location: z.string().max(500).nullable().optional(),
   preferredCountry: z.string().max(200).nullable().optional(),
   preferredCity: z.string().max(200).nullable().optional(),
-  linkedinUrl: z.string().url().max(2_000).nullable().optional().or(z.literal("")),
-  githubUrl: z.string().url().max(2_000).nullable().optional().or(z.literal("")),
-  portfolioUrl: z.string().url().max(2_000).nullable().optional().or(z.literal("")),
+  linkedinUrl: optionalUrlSchema,
+  githubUrl: optionalUrlSchema,
+  portfolioUrl: optionalUrlSchema,
   resumePath: z.string().max(2_000).nullable().optional(),
   summary: z.string().max(20_000).nullable().optional(),
 });
@@ -170,7 +172,6 @@ export const profileResponseSchema = z.union([
   z.null(),
 ]);
 export const skillsResponseSchema = z.array(skillSchema);
-export const experienceResponseSchema = z.array(experienceSchema);
 export const educationResponseSchema = z.array(educationSchema);
 export const resumeUploadResponseSchema = z.object({
   parsedData: ResumeDataSchema.nullable(),

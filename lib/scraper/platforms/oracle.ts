@@ -2,16 +2,10 @@ import {
   containsHtml,
   processDescription,
 } from "@/lib/jobs/description-processor";
+import type { IHttpClient } from "@/lib/scraper/infrastructure/http-client";
+import { HttpError } from "@/lib/scraper/infrastructure/http-error";
 import {
-  abortableDelay,
-  throwIfScrapeAborted,
-} from "@/lib/scraper/infrastructure/cancellation";
-import { HttpError, type IHttpClient } from "@/lib/scraper/infrastructure/http-client";
-import {
-  createScraperError,
   parseEmploymentType,
-  parseExternalItems,
-  parseExternalPayload,
   type SeniorityLevel,
 } from "@/lib/scraper/types";
 
@@ -22,15 +16,21 @@ import type {
   ScrapeOptions,
   ScraperResult,
 } from "../core/types";
-import { hydrateDetailsInBatches } from "./shared/detail-hydrator";
+import { throwIfRateLimitedOrChallengedResponse } from "./shared/detail-hydrator";
+import { parseSourceDate, sourceCountryHint } from "./shared/source-fields";
 import {
-  isDetailFailuresTolerable,
-} from "./shared/completeness";
-import { sourceCountryHint } from "./shared/source-fields";
-import { selectListingsForHydration } from "./shared/listing-selection";
-import { OracleListingSchema, OracleListingPayloadSchema, OracleDetailPayloadSchema, type OracleListingRecord, type OracleDetailRecord } from "./shared/oracle-api";
+  extractOracleDescription,
+  type OracleListingRecord,
+} from "./shared/oracle-api";
 import type { ListingQueryOptimizer } from "./shared/query-optimizer";
-import { createOracleListingUrl, fetchOptimizedOracleListings, type OracleQueryFilters } from "./shared/oracle-pagination";
+import {
+  createOracleListingUrl,
+  fetchOptimizedOracleListings,
+  fetchOracleListingPage,
+  hydrateOracleJobDetail,
+  runOraclePlatformScrape,
+  type OracleHydratedJob,
+} from "./shared/oracle-pagination";
 
 interface OracleBoard {
   origin: string;
@@ -52,29 +52,6 @@ interface OracleListing {
   postedDate?: Date;
   seniority?: SeniorityLevel;
 }
-
-interface OracleHydratedJob {
-  job: ScrapedJob;
-  failed: boolean;
-}
-
-interface OraclePageSuccess {
-  ok: true;
-  offset: number;
-  limit: number;
-  totalJobs: number;
-  listings: OracleListing[];
-  invalidListings: number;
-}
-
-interface OraclePageFailure {
-  ok: false;
-  offset: number;
-  status?: number;
-  error?: unknown;
-}
-
-type OraclePageResult = OraclePageSuccess | OraclePageFailure;
 
 export type OracleConfig = ApiScraperConfig & {
   listingPageSize: number;
@@ -150,92 +127,24 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
       }
       const boardToken = `${board.hostname}/${board.siteNumber}`;
       const listingResult = await this.fetchAllListings(board, url, options?.filters?.country);
-      const listingScopeKey = listingResult.listingScopeKey;
-      if (listingResult.listings.length === 0) {
-        const firstFailure = listingResult.failedOffsets[0];
-        if (firstFailure?.status) {
-          return this.failureForHttpStatus(
-            firstFailure.status,
-            "Failed to fetch Oracle Recruiting jobs."
-          );
-        }
-        if (firstFailure?.error) return this.failureFromUnknown(firstFailure.error);
-        if (listingResult.advertisedTotal === 0 && listingResult.isComplete) {
-          return {
-            outcome: "success",
-            jobs: [],
-            totalListings: 0,
-            advertisedTotal: listingResult.advertisedTotal,
-            openExternalIds: [],
-            listingScopeKey,
-            listingCompleteness: "complete",
-            detectedBoardToken: options?.boardToken ? undefined : boardToken,
-          };
-        }
-        return this.failure("parse_error", "Oracle Recruiting returned no usable jobs.");
-      }
-
-      const listings = this.dedupeListings(listingResult.listings);
-      const openExternalIds = listings.map((listing) =>
-        this.externalId(board, listing.id)
-      );
-      const listingJobs: ScrapedJob[] = listings.map((item) => this.mapListingToJob(board, item));
-      const selection = selectListingsForHydration({
-        listings,
-        filters: options?.filters,
-        existingExternalIds: options?.existingExternalIds,
-        detailRefresh: options?.detailRefresh,
-        toFilterable: (listing) => ({
-          title: listing.title,
-          location: listing.location,
-          country: listing.country,
-        }),
-        getExternalId: (listing) => this.externalId(board, listing.id),
-      });
-      const hydrated = await hydrateDetailsInBatches<
-        OracleListing,
-        OracleHydratedJob
-      >({
-        items: selection.listings,
-        initialBatchSize: this.config.detailBatchSize,
-        initialDelayMs: this.config.detailDelayMs,
-        fetcher: (listing) => this.fetchDetail(board, listing),
-      });
-      let detailFailures = hydrated.failures;
-      const jobs = hydrated.results.map((result) => {
-        if (result.failed) detailFailures++;
-        return result.job;
-      });
-      const issues = [...hydrated.issues];
-      if (!listingResult.isComplete) {
-        issues.push(this.createListingIssue(listingResult, listings.length));
-      }
-      if (detailFailures > 0) {
-        issues.push(
-          createScraperError(
-            "network_error",
-            `${detailFailures} Oracle detail request${detailFailures === 1 ? "" : "s"} could not be hydrated; listing data was retained.`
-          )
-        );
-      }
-
-      // Near-complete listings and a handful of failed details degrade to
-      // warnings instead of failing the whole board. The denominator is the
-      // pre-hydration selection: hydrator-level nulls never reach `jobs`.
-      const detailsTolerable = isDetailFailuresTolerable(detailFailures, selection.listings.length);
-      return {
-        outcome: listingResult.isComplete && detailsTolerable ? "success" : "partial",
-        jobs,
-        listingJobs,
-        totalListings: listings.length,
-        advertisedTotal: listingResult.advertisedTotal,
-        openExternalIds,
-        listingScopeKey,
-        listingCompleteness: listingResult.isComplete ? "complete" : "partial",
-        earlyFiltered: selection.earlyFiltered,
+      return await runOraclePlatformScrape({
+        label: "Oracle",
+        detailFailurePrefix: "Oracle detail request",
+        listingResult,
+        scrapeOptions: options,
+        maxListingPages: this.config.maxListingPages,
+        detailBatchSize: this.config.detailBatchSize,
+        detailDelayMs: this.config.detailDelayMs,
         detectedBoardToken: options?.boardToken ? undefined : boardToken,
-        issues: issues.length > 0 ? issues : undefined,
-      };
+        getExternalId: (listing) => this.externalId(board, listing.id),
+        mapListingToJob: (listing) => this.mapListingToJob(board, listing),
+        hydrateListing: (listing) => this.fetchDetail(board, listing),
+        onEmptyHttpFailure: (status) =>
+          this.failureForHttpStatus(status, "Failed to fetch Oracle Recruiting jobs."),
+        onEmptyUnknownFailure: (error) => this.failureFromUnknown(error),
+        onEmptyParseFailure: () =>
+          this.failure("parse_error", "Oracle Recruiting returned no usable jobs."),
+      });
     } catch (error) {
       return this.failureFromUnknown(error);
     }
@@ -291,7 +200,23 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
     const response = await this.fetchResponse(source.toString(), {
       headers: this.htmlRequestHeaders(),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      const targetUrl = response.url || source.toString();
+      throwIfRateLimitedOrChallengedResponse(
+        response,
+        targetUrl,
+        "Oracle board discovery request was rate limited"
+      );
+      if (response.status === 408 || response.status === 425 || response.status >= 500) {
+        throw new HttpError(
+          response.status,
+          `Failed to discover Oracle board configuration: HTTP ${response.status}`,
+          targetUrl,
+          response.headers
+        );
+      }
+      return null;
+    }
     const html = await response.text();
     const siteNumber =
       tokenSiteNumber ||
@@ -335,130 +260,61 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
     const pageSize = this.queries?.policy(this.platform, source, `${board.hostname}/${board.siteNumber}`).pageSize ?? this.config.listingPageSize;
     return fetchOptimizedOracleListings({
       platform: this.platform, source, board: `${board.hostname}/${board.siteNumber}`, country, queries: this.queries,
-      fetchPage: (offset, filters) => this.fetchListingPage(board, offset, filters, pageSize),
+      fetchPage: (offset, filters) =>
+        fetchOracleListingPage({
+          label: "Oracle",
+          url: createOracleListingUrl(board.apiOrigin, board.siteNumber, pageSize, offset, filters),
+          offset,
+          fetchResponse: (url) => this.fetchResponse(url, { headers: this.jsonRequestHeaders() }),
+          mapListing: (listing) => this.mapListing(board, listing),
+        }),
       maxPages: this.config.maxListingPages, overlapRatio: 0.05,
     });
   }
 
-  private async fetchListingPage(
-    board: OracleBoard,
-    offset: number, filters?: OracleQueryFilters, pageSize = this.config.listingPageSize
-  ): Promise<OraclePageResult> {
-    try {
-      const response = await this.fetchResponse(this.createListingUrl(board, offset, filters, pageSize), {
-        headers: this.jsonRequestHeaders(),
-      });
-      if (response.status === 429) throw new HttpError(response.status, "Oracle listings were throttled", response.url, response.headers);
-      if (!response.ok) return { ok: false, offset, status: response.status };
-      const payload = parseExternalPayload(
-        OracleListingPayloadSchema,
-        await response.json(),
-        `Oracle listings at offset ${offset}`
-      );
-      const page = payload.items[0];
-      if (!page) return { ok: false, offset, error: new TypeError("Missing Oracle page.") };
-      const parsed = parseExternalItems(
-        OracleListingSchema,
-        page.requisitionList,
-        `Oracle listings at offset ${offset}`
-      );
-      return {
-        ok: true,
-        offset: page.Offset,
-        limit: page.requisitionList.length > 0 && page.TotalJobsCount > page.Limit
-          ? Math.min(page.Limit, 200, Math.max(1, page.requisitionList.length)) : Math.min(page.Limit, 200),
-        totalJobs: page.TotalJobsCount,
-        listings: parsed.items.map((listing) => this.mapListing(board, listing)),
-        invalidListings: parsed.invalidCount,
-      };
-    } catch (error) {
-      throwIfScrapeAborted(error);
-      if (error instanceof HttpError && (error.status === 429 || error.isBrowserChallenge)) throw error;
-      return { ok: false, offset, error };
-    }
-  }
-
-  private createListingUrl(board: OracleBoard, offset: number, filters?: OracleQueryFilters, pageSize = this.config.listingPageSize): string {
-    return createOracleListingUrl(board.apiOrigin, board.siteNumber, pageSize, offset, filters);
-  }
-
-  private async fetchDetail(
+  private fetchDetail(
     board: OracleBoard,
     listing: OracleListing
   ): Promise<OracleHydratedJob> {
-    let result = await this.fetchDetailOnce(board, listing);
-    if (!result.failed) return result;
-    await abortableDelay(Math.max(100, this.config.detailDelayMs));
-    result = await this.fetchDetailOnce(board, listing);
-    return result;
-  }
-
-  private async fetchDetailOnce(
-    board: OracleBoard,
-    listing: OracleListing
-  ): Promise<OracleHydratedJob> {
-    const fallback = this.mapListingToJob(board, listing);
-    try {
-      const response = await this.fetchResponse(this.createDetailUrl(board, listing.id), {
-        headers: this.jsonRequestHeaders(),
-      });
-      if (!response.ok) return { job: fallback, failed: true };
-      const payload = parseExternalPayload(
-        OracleDetailPayloadSchema,
-        await response.json(),
-        `Oracle job detail ${listing.id}`
-      );
-      const detail = payload.items[0];
-      if (!detail) return { job: fallback, failed: true };
-      const description = this.extractDescription(detail);
-      const processed = description
-        ? processDescription(
-            description,
-            containsHtml(description) ? "html" : "plain"
-          )
-        : null;
-      const normalizedLocation = this.normalizeLocation(
-        this.collectLocations(detail, listing.location) ?? ""
-      );
-      return {
-        failed: !processed?.text,
-        job: {
-          ...fallback,
-          title: detail.Title.trim(),
-          location: normalizedLocation.location,
-          locationType: this.resolveLocationType(
-            detail.WorkplaceType,
-            normalizedLocation.locationType
-          ),
-          department:
-            detail.JobFunction ??
-            detail.JobFamily ??
-            detail.Department ??
-            detail.Organization ??
-            fallback.department,
-          employmentType: parseEmploymentType(detail.JobType ?? listing.jobType),
-          description: processed?.text ?? fallback.description,
-          descriptionFormat: processed?.format ?? fallback.descriptionFormat,
-        },
-      };
-    } catch (error) {
-      throwIfScrapeAborted(error);
-      return { job: fallback, failed: true };
-    }
-  }
-
-  private createDetailUrl(board: OracleBoard, id: string): string {
-    const endpoint = new URL(
-      "/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails",
-      board.apiOrigin
-    );
-    endpoint.searchParams.set("onlyData", "true");
-    endpoint.searchParams.set("expand", "all");
-    endpoint.searchParams.set(
-      "finder",
-      `ById;Id="${id}",siteNumber=${board.siteNumber}`
-    );
-    return endpoint.toString();
+    return hydrateOracleJobDetail({
+      label: "Oracle",
+      apiOrigin: board.apiOrigin,
+      siteNumber: board.siteNumber,
+      listingId: listing.id,
+      fallback: this.mapListingToJob(board, listing),
+      retryDelayMs: Math.max(100, this.config.detailDelayMs),
+      fetchResponse: (url) => this.fetchResponse(url, { headers: this.jsonRequestHeaders() }),
+      mapDetail: (detail, fallback) => {
+        const description = extractOracleDescription(detail);
+        const processed = description
+          ? processDescription(description, containsHtml(description) ? "html" : "plain")
+          : null;
+        const normalizedLocation = this.normalizeLocation(
+          this.collectLocations(detail, listing.location) ?? ""
+        );
+        return {
+          failed: !processed?.text,
+          job: {
+            ...fallback,
+            title: detail.Title.trim(),
+            location: normalizedLocation.location,
+            locationType: this.resolveLocationType(
+              detail.WorkplaceType,
+              normalizedLocation.locationType
+            ),
+            department:
+              detail.JobFunction ??
+              detail.JobFamily ??
+              detail.Department ??
+              detail.Organization ??
+              fallback.department,
+            employmentType: parseEmploymentType(detail.JobType ?? listing.jobType),
+            description: processed?.text ?? fallback.description,
+            descriptionFormat: processed?.format ?? fallback.descriptionFormat,
+          },
+        };
+      },
+    });
   }
 
   private mapListing(board: OracleBoard, listing: OracleListingRecord): OracleListing {
@@ -479,7 +335,7 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
         undefined,
       jobType: listing.JobType ?? undefined,
       workplaceType: listing.WorkplaceType ?? undefined,
-      postedDate: this.parseDate(listing.PostedDate),
+      postedDate: parseSourceDate(listing.PostedDate),
       seniority: this.mapSeniority(listing.Title),
     };
   }
@@ -512,10 +368,6 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
     );
   }
 
-  private dedupeListings(listings: OracleListing[]): OracleListing[] {
-    return Array.from(new Map(listings.map((listing) => [listing.id, listing])).values());
-  }
-
   private collectLocations(
     record: {
       PrimaryLocation?: string | null;
@@ -541,17 +393,6 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
       : undefined;
   }
 
-  private extractDescription(detail: OracleDetailRecord): string {
-    if (detail.ExternalDescriptionStr?.trim()) return detail.ExternalDescriptionStr;
-    return [
-      detail.ShortDescriptionStr,
-      detail.ExternalResponsibilitiesStr,
-      detail.ExternalQualificationsStr,
-    ]
-      .filter((value): value is string => Boolean(value?.trim()))
-      .join("\n\n");
-  }
-
   private resolveLocationType(
     workplaceType: string | null | undefined,
     fallback: ScrapedJob["locationType"]
@@ -562,12 +403,6 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
     return fallback;
   }
 
-  private parseDate(value?: string | null): Date | undefined {
-    if (!value) return undefined;
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
-  }
-
   private mapSeniority(title: string): SeniorityLevel | undefined {
     const normalized = title.toLowerCase();
     if (/\b(?:intern|graduate|junior|jr\.?)\b/u.test(normalized)) return "entry";
@@ -576,30 +411,5 @@ export class OracleScraper extends AbstractApiScraper<OracleConfig> {
     if (/\b(?:senior|sr\.?)\b/u.test(normalized)) return "senior";
     if (/\bii\b/u.test(normalized)) return "mid";
     return undefined;
-  }
-
-  private createListingIssue(
-    result: {
-      advertisedTotal: number;
-      failedOffsets: OraclePageFailure[];
-      invalidListings: number;
-      truncated: boolean;
-    },
-    fetched: number
-  ) {
-    const details = [
-      result.failedOffsets.length > 0
-        ? `failed offsets: ${result.failedOffsets.map((failure) => failure.offset).join(", ")}`
-        : null,
-      result.invalidListings > 0 ? `${result.invalidListings} invalid listings` : null,
-      result.truncated ? `truncated at ${this.config.maxListingPages} pages` : null,
-      fetched < result.advertisedTotal
-        ? `received ${fetched} of ${result.advertisedTotal} advertised jobs`
-        : null,
-    ].filter((detail): detail is string => detail !== null);
-    return createScraperError(
-      "network_error",
-      `Oracle listings were only partially fetched (${details.join("; ") || "unknown pagination failure"}).`
-    );
   }
 }

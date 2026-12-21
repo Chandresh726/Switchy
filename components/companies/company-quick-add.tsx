@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, ExternalLink, Loader2, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createCompanies } from "@/lib/api/clients/companies";
@@ -355,18 +356,13 @@ export function CompanyQuickAdd({ existingCompanies }: CompanyQuickAddProps) {
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 flex-1 items-start gap-3">
-                    {company.logoUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={company.logoUrl}
-                        alt={company.name}
-                        className="size-10 rounded bg-muted object-contain p-1"
-                      />
-                    ) : (
-                      <div className="flex size-10 items-center justify-center rounded bg-muted text-sm font-medium text-muted-foreground">
-                        {company.name.charAt(0).toUpperCase()}
-                      </div>
-                    )}
+                    <CompanyLogo
+                      name={company.name}
+                      logoUrl={company.logoUrl}
+                      className="size-10 rounded"
+                      imageClassName="p-1"
+                      fallbackClassName="text-sm font-medium"
+                    />
 
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-foreground">

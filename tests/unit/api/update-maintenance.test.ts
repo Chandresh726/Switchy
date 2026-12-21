@@ -23,9 +23,20 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-it("blocks user API requests while a candidate is being checked but keeps health and recovery reachable", () => {
+it("blocks user API requests while a candidate is being checked but keeps health and recovery reachable", async () => {
   expect(isUpdateMaintenance()).toBe(true);
-  expect(proxy(new NextRequest("http://localhost/api/jobs"))).toHaveProperty("status", 503);
+  const blocked = proxy(new NextRequest("http://localhost/api/jobs", {
+    headers: { "x-request-id": "req-maint-503" },
+  }));
+  expect(blocked.status).toBe(503);
+  expect(blocked.headers.get("Retry-After")).toBe("5");
+  expect(blocked.headers.get("Cache-Control")).toBe("no-store");
+  expect(blocked.headers.get("x-request-id")).toBe("req-maint-503");
+  await expect(blocked.json()).resolves.toEqual({
+    error: "Switchy is updating. Please wait.",
+    code: "update_in_progress",
+    requestId: "req-maint-503",
+  });
   expect(proxy(new NextRequest("http://localhost/api/health/ready"))).toHaveProperty("status", 200);
   expect(proxy(new NextRequest("http://localhost/api/lifecycle/activity"))).toHaveProperty("status", 200);
   expect(() => assertAppRequest(new Request("http://localhost/api/jobs/1", {

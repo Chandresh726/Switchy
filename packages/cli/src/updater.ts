@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { isRecordedProcessActive } from "../../../lib/runtime/process-identity.js";
+import { RUNTIME_VERSION_PATTERN } from "../../../lib/runtime/release-version.js";
 import { pruneInstallArtifacts } from "./cleanup.js";
 import { readJsonFile, removeFile, withDirectoryLock, writeJsonFileAtomic } from "./files.js";
 import { syncDirectory, compareVersions, lifecycleFiles, readPreferences, readUpdateState, saveUpdateState } from "./lifecycle-state.js";
@@ -115,8 +116,8 @@ async function recoverUpdate(paths: SwitchyPaths): Promise<boolean> {
     await removeFile(files.maintenance);
     return false;
   }
-  if ((transaction.fromVersion !== null && !/^\d+\.\d+\.\d+$/u.test(transaction.fromVersion))
-    || !/^\d+\.\d+\.\d+$/u.test(transaction.toVersion)
+  if ((transaction.fromVersion !== null && (typeof transaction.fromVersion !== "string" || !RUNTIME_VERSION_PATTERN.test(transaction.fromVersion)))
+    || typeof transaction.toVersion !== "string" || !RUNTIME_VERSION_PATTERN.test(transaction.toVersion)
     || !["prepared", "stopped", "snapshot", "starting", "committed"].includes(transaction.stage)) {
     throw new Error("Invalid update recovery record");
   }
@@ -129,6 +130,8 @@ async function recoverUpdate(paths: SwitchyPaths): Promise<boolean> {
   const running = await getRunningProcess(paths);
   if (running) await (running.live ? stopSwitchy(paths) : stopSwitchy(paths, true));
   await assertNoOtherRuntimes(paths);
+  // Clear any stale candidate launch record before removing the maintenance marker.
+  await removeFile(paths.processRecord);
   if (transaction.stage === "snapshot" || transaction.stage === "starting") {
     if (transaction.snapshot) await restoreSnapshot(paths, transaction);
     else if (transaction.hadData === false) await rm(paths.productionData, { recursive: true, force: true });

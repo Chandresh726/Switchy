@@ -2,44 +2,26 @@
 
 import { useState } from "react";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  Archive,
-  ArrowLeft,
-  Briefcase,
-  Building2,
-  Filter,
-  Loader2,
-  Plus,
-  Square,
-  Trash2,
-} from "lucide-react";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { toast } from "sonner";
+import { useQuery } from "@tanstack/react-query";
+import { Archive, Briefcase, Building2, Filter, Plus } from "lucide-react";
 
 import { TRIGGER_LABELS } from "@/components/history/shared/constants";
 import {
-  MetaLine,
-  SessionStat,
-  StatusPill,
-  statusPillClass,
-} from "@/components/history/shared/session-primitives";
-import { Button } from "@/components/ui/button";
-import { ApiErrorState } from "@/components/ui/api-error-state";
+  SessionDetailError,
+  SessionDetailHeader,
+  SessionDetailLoading,
+  SessionOverviewHeader,
+  SessionProgressBar,
+} from "@/components/history/shared/session-chrome";
+import { SessionStat } from "@/components/history/shared/session-primitives";
+import { useSessionDetailActions } from "@/components/history/shared/use-session-actions";
 import { Pagination } from "@/components/ui/pagination";
-import {
-  getScrapeHistoryDetail,
-  cancelScrapeHistorySession,
-  deleteScrapeHistorySession,
-} from "@/lib/api/clients/history";
-import { cn } from "@/lib/utils";
+import { getScrapeHistoryDetail } from "@/lib/api/clients/history";
+import { useProgressRefresh } from "@/lib/hooks/use-progress-refresh";
+import { useScrapeSession } from "@/lib/hooks/use-scrape-session";
+import { queryKeys } from "@/lib/query-keys";
 import { formatDateTime } from "@/lib/utils/format";
 import { getScrapeSessionStatusConfig } from "@/lib/utils/status-config";
-import { useScrapeSession } from "@/lib/hooks/use-scrape-session";
-import { useProgressRefresh } from "@/lib/hooks/use-progress-refresh";
-import { cacheOwnership, queryKeys } from "@/lib/query-keys";
-import { getApiErrorMessage } from "@/lib/api/error-presentation";
 
 import { CompanyProgressList } from "./company-progress-list";
 
@@ -50,87 +32,40 @@ interface SessionDetailProps {
 export function SessionDetail({ sessionId }: SessionDetailProps) {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const router = useRouter();
-  const queryClient = useQueryClient();
   const offset = (currentPage - 1) * pageSize;
-  const detailParams = {
-    offset,
-    limit: pageSize,
-  };
+  const detailParams = { offset, limit: pageSize };
   const sessionProgress = useScrapeSession(sessionId);
   useProgressRefresh(queryKeys.scrapeHistory.detail(sessionId, detailParams), sessionProgress.data?.revision);
   const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: queryKeys.scrapeHistory.detail(sessionId, detailParams),
-    queryFn: async () => {
-      return getScrapeHistoryDetail(sessionId, detailParams);
-    },
+    queryFn: async () => getScrapeHistoryDetail(sessionId, detailParams),
     // Periodic fallback catches metadata edits with unchanged progress counts.
     refetchInterval: () => sessionProgress.data && (sessionProgress.data.status === "in_progress" || sessionProgress.data.status === "queued") ? 30_000 : false,
-
   });
 
-  const stopMutation = useMutation({
-    mutationFn: async () => {
-      return cancelScrapeHistorySession(sessionId);
-    },
-    onSuccess: () => {
-      toast.success("Stopping scrape session");
-      void cacheOwnership.updateScrapeHistoryStatus(queryClient);
-    },
-    onError: (mutationError) => {
-      toast.error(getApiErrorMessage(mutationError, "Failed to stop scrape session"));
-    },
-  });
+  const { stopMutation, deleteMutation } = useSessionDetailActions("scrape", sessionId);
 
-  const deleteMutation = useMutation({
-    mutationFn: async () => {
-      return deleteScrapeHistorySession(sessionId);
-    },
-    onSuccess: () => {
-      void cacheOwnership.clearScrapeHistory(queryClient);
-      router.push("/history/scrape");
-    },
-    onError: (mutationError) => {
-      toast.error(getApiErrorMessage(mutationError, "Failed to delete scrape session"));
-    },
-  });
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center py-12">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
+  if (isLoading) return <SessionDetailLoading />;
 
   if (error || !data) {
     return (
-      <div className="space-y-3">
-        <ApiErrorState
-          error={error}
-          fallbackMessage="Scrape session details could not be loaded."
-          onRetry={() => void refetch()}
-        />
-        <Link href="/history">
-          <Button variant="ghost" className="mt-2">
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back to History
-          </Button>
-        </Link>
-      </div>
+      <SessionDetailError
+        error={error}
+        fallbackMessage="Scrape session details could not be loaded."
+        onRetry={() => void refetch()}
+        backHref="/history"
+        backLabel="Back to History"
+      />
     );
   }
 
   const { session, logs, pagination, hasActiveWork, queueItems, progressCounts } = data;
   const sessionStatusConfig = getScrapeSessionStatusConfig(session.status, session.outcomeCounts ?? progressCounts);
   const outcomeCounts = session.outcomeCounts ?? { ...progressCounts, skipped: 0 };
-  const SessionStatusIcon = sessionStatusConfig.icon;
   const sessionDisplayTime = session.scheduledForAt ? new Date(session.scheduledForAt) : session.startedAt;
   const finished = progressCounts.success + progressCounts.partial + progressCounts.failed + progressCounts.cancelled;
   const totalCompanies = Math.max(session.companiesTotal ?? 0, pagination.total);
-  const progress = totalCompanies
-    ? Math.round((finished / totalCompanies) * 100)
-    : 0;
+  const progress = totalCompanies ? Math.round((finished / totalCompanies) * 100) : 0;
   const hasActiveQueueWork = hasActiveWork;
   const hasJobStats = [
     session.totalJobsFound,
@@ -142,71 +77,28 @@ export function SessionDetail({ sessionId }: SessionDetailProps) {
 
   return (
     <div className="space-y-6">
-      {/* Header Navigation */}
-      <div className="flex items-center justify-between">
-        <Link href="/history/scrape">
-          <Button variant="ghost" className="text-muted-foreground hover:text-foreground -ml-2 pl-2">
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back to History
-          </Button>
-        </Link>
-        <div className="flex items-center gap-2">
-          {session.status === "in_progress" && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="border-amber-500/20 text-amber-400 hover:bg-amber-500/10 hover:text-amber-300"
-              onClick={() => stopMutation.mutate()}
-              disabled={stopMutation.isPending}
-            >
-              <Square className="mr-2 h-4 w-4" />
-              {stopMutation.isPending ? "Stopping..." : "Stop Session"}
-            </Button>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            className="border-red-500/20 text-red-400 hover:bg-red-500/10 hover:text-red-300"
-            onClick={() => deleteMutation.mutate()}
-            disabled={deleteMutation.isPending || session.status === "in_progress" || hasActiveQueueWork}
-            title={hasActiveQueueWork ? "Wait for running queue work to stop" : undefined}
-          >
-            <Trash2 className="mr-2 h-4 w-4" />
-            {deleteMutation.isPending ? "Deleting..." : "Delete Session"}
-          </Button>
-        </div>
-      </div>
+      <SessionDetailHeader
+        backHref="/history/scrape"
+        backLabel="Back to History"
+        canStop={session.status === "in_progress"}
+        isStopping={stopMutation.isPending}
+        onStop={() => stopMutation.mutate()}
+        isDeleting={deleteMutation.isPending}
+        onDelete={() => deleteMutation.mutate()}
+        deleteDisabled={session.status === "in_progress" || hasActiveQueueWork}
+        deleteTitle={hasActiveQueueWork ? "Wait for running queue work to stop" : undefined}
+      />
 
       {/* Session Overview Card */}
       <div className="rounded-lg border border-border bg-card">
-        <div className="flex items-start justify-between gap-4 p-5">
-          <div className="flex items-center gap-3">
-            <div
-              className={cn(
-                "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg",
-                sessionStatusConfig.bgColor
-              )}
-            >
-              <SessionStatusIcon className={cn("h-5 w-5", sessionStatusConfig.color)} />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-lg font-semibold text-foreground">
-                Scrape Session
-              </h1>
-              <MetaLine
-                className="mt-1"
-                items={[
-                  formatDateTime(sessionDisplayTime),
-                  TRIGGER_LABELS[session.triggerSource] || session.triggerSource,
-                ]}
-              />
-            </div>
-          </div>
-          <StatusPill
-            label={sessionStatusConfig.label}
-            className={statusPillClass(sessionStatusConfig)}
-          />
-        </div>
+        <SessionOverviewHeader
+          title="Scrape Session"
+          statusConfig={sessionStatusConfig}
+          metaItems={[
+            formatDateTime(sessionDisplayTime),
+            TRIGGER_LABELS[session.triggerSource] || session.triggerSource,
+          ]}
+        />
 
         {session.skipReason && (
           <div className="mx-5 mb-5 rounded-md border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
@@ -214,57 +106,19 @@ export function SessionDetail({ sessionId }: SessionDetailProps) {
           </div>
         )}
 
-        {/* Progress Bar */}
         {session.status === "in_progress" && (
-          <div className="border-t border-border/60 px-5 py-3">
-            <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
-              <span>Processing Companies...</span>
-              <span className="tabular-nums">{progress}%</span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className="h-full bg-blue-500 transition-all duration-300"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
-          </div>
+          <SessionProgressBar label="Processing Companies..." progress={progress} className="px-5 py-3" />
         )}
 
         {/* Summary Stats */}
         <div className="flex flex-wrap items-center gap-x-7 gap-y-2.5 border-t border-border/60 px-5 py-3.5">
-          <SessionStat
-            size="md"
-            value={`${finished}/${totalCompanies}`}
-            label="companies"
-            icon={Building2}
-          />
+          <SessionStat size="md" value={`${finished}/${totalCompanies}`} label="companies" icon={Building2} />
           {hasJobStats && (
             <>
-              <SessionStat
-                size="md"
-                value={session.totalJobsFound || 0}
-                label="jobs found"
-                icon={Briefcase}
-              />
-              <SessionStat
-                size="md"
-                value={session.totalJobsAdded || 0}
-                label="new"
-                icon={Plus}
-                accent="emerald"
-              />
-              <SessionStat
-                size="md"
-                value={session.totalJobsFiltered || 0}
-                label="filtered"
-                icon={Filter}
-              />
-              <SessionStat
-                size="md"
-                value={session.totalJobsArchived || 0}
-                label="archived"
-                icon={Archive}
-              />
+              <SessionStat size="md" value={session.totalJobsFound || 0} label="jobs found" icon={Briefcase} />
+              <SessionStat size="md" value={session.totalJobsAdded || 0} label="new" icon={Plus} accent="emerald" />
+              <SessionStat size="md" value={session.totalJobsFiltered || 0} label="filtered" icon={Filter} />
+              <SessionStat size="md" value={session.totalJobsArchived || 0} label="archived" icon={Archive} />
             </>
           )}
         </div>

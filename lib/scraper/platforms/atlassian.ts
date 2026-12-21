@@ -3,6 +3,7 @@ import { z } from "zod";
 import { processDescription } from "@/lib/jobs/description-processor";
 import type { IHttpClient } from "@/lib/scraper/infrastructure/http-client";
 import {
+  createScraperError,
   parseExternalPayload,
   type ApiScraperConfig,
   type ScrapeOptions,
@@ -11,7 +12,11 @@ import {
 } from "@/lib/scraper/types";
 
 import { AbstractApiScraper, DEFAULT_API_CONFIG } from "../core";
-import { hydrateDetailsInBatches } from "./shared/detail-hydrator";
+import {
+  hydrateJobsInBatches,
+  throwIfRateLimitedOrChallengedResponse,
+  type HydratedJob,
+} from "./shared/detail-hydrator";
 import { queryScope } from "./shared/query-optimizer";
 import { selectListingsForHydration } from "./shared/listing-selection";
 
@@ -76,11 +81,6 @@ interface AtlassianListing {
   qualifications?: string;
 }
 
-interface AtlassianHydratedJob {
-  job: ScrapedJob;
-  failed: boolean;
-}
-
 export type AtlassianConfig = ApiScraperConfig & {
   detailBatchSize: number;
   detailDelayMs: number;
@@ -140,6 +140,23 @@ export class AtlassianScraper extends AbstractApiScraper<AtlassianConfig> {
         this.generateExternalId(this.platform, job.id)
       );
 
+      if (allListings.length === 0) {
+        return {
+          outcome: "partial",
+          jobs: [],
+          totalListings: 0,
+          openExternalIds: [],
+          listingScopeKey,
+          listingCompleteness: "unknown",
+          issues: [
+            createScraperError(
+              "parse_error",
+              "Atlassian listings endpoint returned an uncorroborated empty feed; treating listing coverage as incomplete to avoid archiving open jobs."
+            ),
+          ],
+        };
+      }
+
       if (scopedListings.length === 0) {
         return {
           outcome: "success",
@@ -181,17 +198,11 @@ export class AtlassianScraper extends AbstractApiScraper<AtlassianConfig> {
         };
       }
 
-      const hydrated = await hydrateDetailsInBatches<AtlassianListing, AtlassianHydratedJob>({
+      const { jobs, detailFailures, issues } = await hydrateJobsInBatches({
         items: jobsToFetch,
         initialBatchSize: this.config.detailBatchSize,
         initialDelayMs: this.config.detailDelayMs,
         fetcher: async (listing) => this.fetchAndHydrateJob(listing, origin),
-      });
-
-      let detailFailures = hydrated.failures;
-      const jobs = hydrated.results.map((result) => {
-        if (result.failed) detailFailures++;
-        return result.job;
       });
 
       return {
@@ -203,6 +214,7 @@ export class AtlassianScraper extends AbstractApiScraper<AtlassianConfig> {
         openExternalIds,
         listingScopeKey,
         listingCompleteness: "complete",
+        issues: issues.length > 0 ? issues : undefined,
       };
     } catch (error) {
       return this.failureFromUnknown(error);
@@ -340,7 +352,7 @@ export class AtlassianScraper extends AbstractApiScraper<AtlassianConfig> {
   private async fetchAndHydrateJob(
     listing: AtlassianListing,
     origin: string
-  ): Promise<AtlassianHydratedJob> {
+  ): Promise<HydratedJob> {
     const fallback = this.mapListingToJob(listing, origin);
     const listingDescription = this.composeDescription(listing);
     if (listingDescription) {
@@ -359,6 +371,11 @@ export class AtlassianScraper extends AbstractApiScraper<AtlassianConfig> {
     });
 
     if (!response.ok) {
+      throwIfRateLimitedOrChallengedResponse(
+        response,
+        detailsEndpoint,
+        "Atlassian job detail request was rate limited"
+      );
       return { job: fallback, failed: true };
     }
 

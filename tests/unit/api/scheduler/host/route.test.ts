@@ -1,6 +1,6 @@
-import type { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   getSchedulerHostStatus: vi.fn(),
@@ -29,17 +29,8 @@ const STATUS = {
   schedulerEnabled: true,
 };
 
-function postAction(action: string): NextRequest {
-  return new Request("http://localhost/api/scheduler/host", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      origin: "http://localhost",
-      "x-switchy-request": "true",
-    },
-    body: JSON.stringify({ action }),
-  }) as NextRequest;
-}
+const postAction = (action: string) =>
+  createAuthenticatedRequest("/api/scheduler/host", { method: "POST", body: { action } });
 
 describe("scheduler host route", () => {
   beforeEach(() => {

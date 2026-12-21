@@ -5,7 +5,7 @@ import { readJsonFile, withDirectoryLock } from "./files.js";
 import { readPreferences } from "./lifecycle-state.js";
 import { getRunningProcess, startSwitchyProcess, stopSwitchy } from "./process-manager.js";
 import { requestRuntimeStop, setRunningPreference } from "./preferences.js";
-import { assertStableVersion } from "./release.js";
+import { assertRuntimeVersion } from "./release.js";
 import { installUpdate, recoverInterruptedUpdate } from "./updater.js";
 import type { CurrentVersionRecord, ProcessRecord, SwitchyPaths } from "./types.js";
 
@@ -19,7 +19,7 @@ export async function startRuntime(paths: SwitchyPaths, options: StartOptions = 
   const stopToken = (await readPreferences(paths)).stopToken;
   await withDirectoryLock(paths.startLock, () => recoverInterruptedUpdate(paths));
   const current = await readJsonFile<CurrentVersionRecord>(paths.currentVersion);
-  const version = assertStableVersion(options.version ?? current?.version ?? CLI_VERSION);
+  const version = assertRuntimeVersion(options.version ?? current?.version ?? CLI_VERSION);
   const port = options.port ?? (await readPreferences(paths)).port;
   if (!current || version !== current.version) {
     const installed = await installUpdate(paths, version, true, { port, foreground: options.foreground });

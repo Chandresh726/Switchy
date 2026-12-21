@@ -1,4 +1,6 @@
-import { Loader2, Save, Undo2 } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { Loader2, Save, Sparkles, Undo2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { CardAction, CardDescription } from "@/components/ui/card";
@@ -55,4 +57,25 @@ export const ResumeReviewActions = ({
         </Button>
       </CardAction>
     </>
+  ) : null;
+
+export const ResumeReviewBanner = ({
+  count,
+  className,
+  children,
+}: {
+  count: number;
+  className: string;
+  children: ReactNode;
+}) =>
+  count > 0 ? (
+    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
+      <div className="flex items-center gap-2">
+        <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+        <span className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
+          Resume changes to review
+        </span>
+      </div>
+      <div className={cn("mt-3", className)}>{children}</div>
+    </div>
   ) : null;

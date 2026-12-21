@@ -1,9 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CompanyForm } from "@/components/companies/company-form";
 import type { Company } from "@/lib/api/contracts/companies";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   createCompanies: vi.fn(),
@@ -33,20 +33,7 @@ const existingCompany: Company = {
   updatedAt: "2026-08-29T00:00:00.000Z",
 };
 
-function renderForm(company?: Company) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false },
-    },
-  });
-
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <CompanyForm company={company} />
-    </QueryClientProvider>
-  );
-}
+const renderForm = (company?: Company) => renderWithQueryClient(<CompanyForm company={company} />);
 
 describe("CompanyForm create fields", () => {
   beforeEach(() => {

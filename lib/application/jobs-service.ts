@@ -71,7 +71,6 @@ const JOB_DETAIL_SELECTION = {
 
 function baseConditions(query: JobsQuery) {
   const conditions = [];
-  if (query.companyId) conditions.push(eq(jobs.companyId, query.companyId));
   if (query.companyIds?.length === 1) conditions.push(eq(jobs.companyId, query.companyIds[0]));
   else if (query.companyIds && query.companyIds.length > 1) conditions.push(or(...query.companyIds.map((id) => eq(jobs.companyId, id))));
   if (query.status) conditions.push(eq(jobs.status, query.status));
@@ -209,8 +208,9 @@ export async function listJobs(query: JobsQuery, contextInput?: Awaited<ReturnTy
   if (!scoreAware) {
     const select = db.select({ ...JOB_SUMMARY_SELECTION, total: query.search && includeTotal ? sql<number>`count(*) over ()` : sql<number>`0` }).from(jobs).innerJoin(companies, eq(jobs.companyId, companies.id)).where(baseWhere);
     const rows = await select.orderBy(...orderByFor(query)).limit(fetchLimit).offset(query.offset);
-    const totalCount = !includeTotal ? null : query.search && rows.length > 0
-      ? rows[0].total
+    const totalCount = !includeTotal ? null
+      : query.search && rows.length > 0 ? rows[0].total
+      : rows.length === 0 && query.offset === 0 ? 0
       : (await db.select({ value: count() }).from(jobs).where(baseWhere))[0].value;
     return { jobs: await presentRows(rows.slice(0, query.limit), contextInput), totalCount, hasMore: totalCount === null ? rows.length > query.limit : query.offset + query.limit < totalCount };
   }
@@ -234,11 +234,13 @@ export async function listJobs(query: JobsQuery, contextInput?: Awaited<ReturnTy
     );
   }
   const where = scoreConditions.length > 0 ? and(...scoreConditions) : undefined;
+  const scoreFiltered = query.minScore !== undefined || query.maxScore !== undefined || requestedBands.length > 0;
+  const useWindowTotal = includeTotal && Boolean(query.search || scoreFiltered);
   // Sort a narrow ID page before loading job text and summary columns.
   // The default score ordering can scan the discovery index without reading
   // every description-bearing job row.
   const pageQuery = db.select({ id: jobs.id, match: MATCH_SUMMARY_SELECTION,
-    total: query.search && includeTotal ? sql<number>`count(*) over ()` : sql<number>`0`,
+    total: useWindowTotal ? sql<number>`count(*) over ()` : sql<number>`0`,
   }).from(jobs).leftJoin(preferredMatchResults, preferredResultJoin);
   const sortable = query.sortBy === "companyName"
     ? pageQuery.innerJoin(companies, eq(jobs.companyId, companies.id)) : pageQuery;
@@ -252,11 +254,13 @@ export async function listJobs(query: JobsQuery, contextInput?: Awaited<ReturnTy
     const detail = rowsById.get(row.id);
     return detail ? [detail] : [];
   });
-  const scoreFiltered = query.minScore !== undefined || query.maxScore !== undefined || requestedBands.length > 0;
-  const totalCount = !includeTotal ? null : query.search && page.length > 0 ? page[0].total : (scoreFiltered
-    ? await db.select({ value: count() }).from(jobs)
-      .leftJoin(preferredMatchResults, preferredResultJoin).where(where)
-    : await db.select({ value: count() }).from(jobs).where(baseWhere))[0].value;
+  const totalCount = !includeTotal ? null
+    : useWindowTotal && page.length > 0 ? page[0].total
+    : page.length === 0 && query.offset === 0 ? 0
+    : (scoreFiltered
+      ? await db.select({ value: count() }).from(jobs)
+        .leftJoin(preferredMatchResults, preferredResultJoin).where(where)
+      : await db.select({ value: count() }).from(jobs).where(baseWhere))[0].value;
   return { jobs: await presentRows(orderedRows, currentContext, new Map(page.map(({ id, match }) => [id, presentMatchSummary(match, currentContext)]))), totalCount, hasMore: totalCount === null ? page.length > query.limit : query.offset + query.limit < totalCount };
 }
 

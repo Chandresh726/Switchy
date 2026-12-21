@@ -47,6 +47,32 @@ describe("validated API client", () => {
     });
   });
 
+  it("maps malformed JSON success responses to invalid_response APIClientError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response("not-json", {
+          status: 200,
+          headers: { "x-request-id": "req-malformed" },
+        })
+      )
+    );
+
+    const error = await apiGet(
+      "/api/test",
+      z.object({ count: z.number().int() }),
+      "Failed"
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(APIClientError);
+    expect(error).toMatchObject({
+      message: "The server returned an invalid response",
+      status: 200,
+      code: "invalid_response",
+      requestId: "req-malformed",
+    });
+  });
+
   it("parses the shared structured error envelope", async () => {
     vi.stubGlobal(
       "fetch",

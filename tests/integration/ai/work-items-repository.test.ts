@@ -1,12 +1,9 @@
 import { APICallError } from "ai";
 import { AIRateLimitError } from "@/lib/ai/shared/errors";
-import { eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
-import {
-  importLegacyMatchWork,
-  parseMatchWorkPayload,
-} from "@/lib/ai/work-items";
+import { parseMatchWorkPayload } from "@/lib/ai/work-items";
 import {
   getMatchPipelineProgress,
   markJobAnalysisStarted,
@@ -30,7 +27,6 @@ import {
   matchLogs,
   matchSessionJobs,
   matchSessions,
-  scrapeMatchOutbox,
   scrapingLogs,
 } from "@/lib/db/schema";
 import { DEFAULT_SQLITE_PARAMETER_CHUNK_SIZE } from "@/lib/db/sqlite-utils";
@@ -235,212 +231,6 @@ describe("generic local AI work repository", () => {
     })).toThrow();
     expect(database.select().from(matchSessions).all()).toEqual([]);
     expect(database.select().from(aiWorkItems).all()).toEqual([]);
-  });
-
-  it("imports nonterminal legacy work once and preserves completed legacy history", () => {
-    const { database } = harness.createDatabase();
-    const company = insertCompany(database);
-    const logs = database.insert(scrapingLogs).values([
-      { companyId: company.id, status: "success" },
-      { companyId: company.id, status: "success" },
-      { companyId: company.id, status: "success" },
-    ]).returning().all();
-    for (const [index, status] of ["queued", "in_progress", "completed"].entries()) {
-      database.insert(matchSessions).values({
-        id: `legacy-${index}`,
-        triggerSource: "auto_match",
-        companyId: company.id,
-        status,
-        jobsTotal: 1,
-      }).run();
-    }
-    database.insert(scrapeMatchOutbox).values([
-      {
-        id: "legacy-0",
-        scrapingLogId: logs[0]!.id,
-        companyId: company.id,
-        jobIdsJson: "[11]",
-        status: "pending",
-      },
-      {
-        id: "legacy-1",
-        scrapingLogId: logs[1]!.id,
-        companyId: company.id,
-        jobIdsJson: "[22]",
-        status: "running",
-        attemptCount: 1,
-        workerId: "dead-worker",
-        leaseExpiresAt: new Date(0),
-      },
-      {
-        id: "legacy-2",
-        scrapingLogId: logs[2]!.id,
-        companyId: company.id,
-        jobIdsJson: "[33]",
-        status: "completed",
-        completedAt: new Date(),
-      },
-    ]).run();
-
-    expect(importLegacyMatchWork(database)).toBe(2);
-    expect(importLegacyMatchWork(database)).toBe(0);
-    expect(database.select().from(aiWorkItems).all()).toHaveLength(2);
-    expect(database.select().from(aiWorkItems)
-      .where(eq(aiWorkItems.id, "legacy-1")).get()).toMatchObject({
-        status: "queued",
-        attemptCount: 1,
-        workerId: null,
-        leaseExpiresAt: null,
-      });
-    expect(database.select().from(scrapeMatchOutbox).all().map((row) => row.status))
-      .toEqual(["migrated", "migrated", "completed"]);
-    expect(database.select().from(aiWorkItems)
-      .where(eq(aiWorkItems.id, "legacy-2")).get()).toBeUndefined();
-  });
-
-  it("terminalizes exhausted legacy work without granting another provider attempt", () => {
-    const { database } = harness.createDatabase();
-    const company = insertCompany(database);
-    const log = database.insert(scrapingLogs).values({
-      companyId: company.id,
-      status: "success",
-      matcherStatus: "in_progress",
-    }).returning().get();
-    const jobRows = database.insert(jobs).values([
-      { companyId: company.id, title: "Recovered", url: "https://example.test/recovered" },
-      { companyId: company.id, title: "Pending", url: "https://example.test/pending" },
-    ]).returning({ id: jobs.id }).all();
-    database.insert(matchSessions).values({
-      id: "legacy-exhausted",
-      triggerSource: "auto_match",
-      companyId: company.id,
-      status: "in_progress",
-      jobsTotal: 2,
-    }).run();
-    database.insert(matchLogs).values({
-      sessionId: "legacy-exhausted",
-      jobId: jobRows[0]!.id,
-      status: "success",
-    }).run();
-    database.insert(scrapeMatchOutbox).values({
-      id: "legacy-exhausted",
-      scrapingLogId: log.id,
-      companyId: company.id,
-      jobIdsJson: JSON.stringify(jobRows.map((jobRow) => jobRow.id)),
-      status: "running",
-      attemptCount: 3,
-      maxAttempts: 3,
-      workerId: "dead-worker",
-      leaseExpiresAt: new Date(0),
-    }).run();
-
-    expect(importLegacyMatchWork(database)).toBe(0);
-
-    expect(database.select().from(aiWorkItems).all()).toEqual([]);
-    expect(database.select().from(scrapeMatchOutbox).get()).toMatchObject({
-      status: "failed",
-      attemptCount: 3,
-      lastError: "Legacy matcher work exhausted its retry attempts before migration.",
-    });
-    expect(database.select().from(matchSessions).get()).toMatchObject({
-      status: "failed",
-      jobsCompleted: 2,
-      jobsSucceeded: 1,
-      jobsFailed: 1,
-    });
-    expect(database.select().from(scrapingLogs).get()).toMatchObject({
-      matcherStatus: "failed",
-      matcherJobsCompleted: 2,
-      matcherErrorCount: 1,
-    });
-  });
-
-  it("fails one malformed legacy row without blocking valid legacy or current work", async () => {
-    const { database } = harness.createDatabase();
-    const company = insertCompany(database);
-    const logs = database.insert(scrapingLogs).values([
-      { companyId: company.id, status: "success", matcherStatus: "pending" },
-      { companyId: company.id, status: "success", matcherStatus: "pending" },
-    ]).returning().all();
-    database.insert(matchSessions).values([
-      {
-        id: "legacy-malformed",
-        triggerSource: "auto_match",
-        companyId: company.id,
-        status: "queued",
-        jobsTotal: 2,
-      },
-      {
-        id: "legacy-valid",
-        triggerSource: "auto_match",
-        companyId: company.id,
-        status: "queued",
-        jobsTotal: 1,
-      },
-    ]).run();
-    database.insert(scrapeMatchOutbox).values([
-      {
-        id: "legacy-malformed",
-        scrapingLogId: logs[0]!.id,
-        companyId: company.id,
-        jobIdsJson: "{not-json",
-        status: "pending",
-      },
-      {
-        id: "legacy-valid",
-        scrapingLogId: logs[1]!.id,
-        companyId: company.id,
-        jobIdsJson: "[22]",
-        status: "pending",
-      },
-    ]).run();
-    const current = enqueueMatchWork(database, {
-      id: "current-work",
-      jobIds: [33],
-      triggerSource: "manual",
-      now: new Date(Date.now() + 1),
-    });
-
-    expect(importLegacyMatchWork(database)).toBe(1);
-    expect(database.select().from(scrapeMatchOutbox)
-      .where(eq(scrapeMatchOutbox.id, "legacy-malformed")).get()).toMatchObject({
-        status: "failed",
-        workerId: null,
-        leaseExpiresAt: null,
-        lastError: "Legacy matcher work payload was invalid and could not be migrated.",
-      });
-    expect(database.select().from(matchSessions)
-      .where(eq(matchSessions.id, "legacy-malformed")).get()).toMatchObject({
-        status: "failed",
-        jobsCompleted: 2,
-        jobsSucceeded: 0,
-        jobsFailed: 2,
-      });
-    expect(database.select().from(scrapingLogs)
-      .where(eq(scrapingLogs.id, logs[0]!.id)).get()).toMatchObject({
-        matcherStatus: "failed",
-        matcherJobsCompleted: 2,
-        matcherErrorCount: 2,
-      });
-    expect(database.select().from(aiWorkItems)
-      .where(eq(aiWorkItems.id, "legacy-valid")).get()).toMatchObject({ status: "queued" });
-    expect(database.select().from(aiWorkItems)
-      .where(eq(aiWorkItems.id, current.sessionId)).get()).toMatchObject({ status: "queued" });
-
-    const store = new DrizzleAIWorkStore(database);
-    const firstClaimed = await store.claimNext(
-      "worker-1",
-      new Date(Date.now() + 5),
-      60_000
-    );
-    const secondClaimed = await store.claimNext(
-      "worker-2",
-      new Date(Date.now() + 5),
-      60_000
-    );
-    expect(new Set([firstClaimed?.id, secondClaimed?.id])).toEqual(
-      new Set(["legacy-valid", "current-work"])
-    );
   });
 
   it("skips cancellation-requested queued work when claiming", async () => {
@@ -761,5 +551,40 @@ describe("generic local AI work repository", () => {
       matchStatus: "failed",
       errorCode: "aborted",
     });
+  });
+
+  it("chunks large matchSessionJobs inserts inside insertPipelineJobs without hitting SQLite variable limits", () => {
+    const { database } = harness.createDatabase();
+    const company = insertCompany(database);
+    // 8,200 rows * 4 binds/row = 32,800 binds, exceeding SQLite's 32,766 variable limit (8,191 rows).
+    const total = 8_200;
+    const jobIds: number[] = [];
+    database.transaction((tx) => {
+      for (let start = 0; start < total; start += 500) {
+        const batch = Array.from({ length: Math.min(500, total - start) }, (_, offset) => ({
+          companyId: company.id,
+          title: `Bulk role ${start + offset}`,
+          url: `https://example.test/bulk/${start + offset}`,
+        }));
+        jobIds.push(
+          ...tx.insert(jobs).values(batch).returning({ id: jobs.id }).all().map((row) => row.id)
+        );
+      }
+    });
+
+    const queued = enqueueMatchWork(database, {
+      id: "bulk-pipeline-session",
+      jobIds,
+      triggerSource: "manual",
+      companyId: company.id,
+    });
+
+    expect(queued.total).toBe(total);
+    const insertedCount = database
+      .select({ count: count() })
+      .from(matchSessionJobs)
+      .where(eq(matchSessionJobs.sessionId, "bulk-pipeline-session"))
+      .get()?.count;
+    expect(insertedCount).toBe(total);
   });
 });

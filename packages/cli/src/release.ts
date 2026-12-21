@@ -11,6 +11,8 @@ import path from "node:path";
 
 import { extract } from "tar";
 
+import { RUNTIME_VERSION_PATTERN, STABLE_VERSION_PATTERN } from "../../../lib/runtime/release-version.js";
+
 import { downloadVerifiedArchive } from "./download.js";
 import { trackUpdateStage } from "./update-progress.js";
 import type { ProgressReporter } from "./update-progress.js";
@@ -36,8 +38,6 @@ import type {
   SwitchyPaths,
 } from "./types.js";
 
-const STABLE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/u;
-
 const MACOS_NOTIFIER_EXECUTABLE =
   "bin/Switchy Notifications.app/Contents/MacOS/SwitchyNotifier";
 
@@ -60,6 +60,13 @@ export function assertStableVersion(version: string): string {
   return version;
 }
 
+export function assertRuntimeVersion(version: string): string {
+  if (!RUNTIME_VERSION_PATTERN.test(version)) {
+    throw new Error(`Invalid Switchy runtime version: ${version}`);
+  }
+  return version;
+}
+
 function releaseManifestUrl(version: string): string {
   return process.env.SWITCHY_MANIFEST_URL
     ?? `https://github.com/${GITHUB_REPOSITORY}/releases/download/v${version}/${RELEASE_MANIFEST_FILE}`;
@@ -72,7 +79,7 @@ function assertReleaseArtifact(value: unknown): ReleaseArtifact {
     || typeof (value as ReleaseArtifact).file !== "string"
     || path.basename((value as ReleaseArtifact).file)
       !== (value as ReleaseArtifact).file
-    || !/^switchy-\d+\.\d+\.\d+-(?:darwin|linux|win32)-(?:arm64|x64)\.tar\.gz$/u
+    || !/^switchy-\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?-(?:darwin|linux|win32)-(?:arm64|x64)\.tar\.gz$/u
       .test((value as ReleaseArtifact).file)
     || typeof (value as ReleaseArtifact).sha256 !== "string"
     || !/^[a-f0-9]{64}$/u.test((value as ReleaseArtifact).sha256)
@@ -92,7 +99,7 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
     || value === null
     || (value as ReleaseManifest).schemaVersion !== 1
     || typeof (value as ReleaseManifest).version !== "string"
-    || !STABLE_VERSION_PATTERN.test((value as ReleaseManifest).version)
+    || !RUNTIME_VERSION_PATTERN.test((value as ReleaseManifest).version)
     || typeof (value as ReleaseManifest).publishedAt !== "string"
     || typeof (value as ReleaseManifest).nodeVersion !== "string"
     || typeof (value as ReleaseManifest).artifacts !== "object"
@@ -225,7 +232,7 @@ async function installRuntimeUnlocked(
   paths: SwitchyPaths,
   report?: ProgressReporter
 ): Promise<string> {
-  assertStableVersion(version);
+  assertRuntimeVersion(version);
   const target = currentTarget();
   const versionDirectory = path.join(paths.versions, version);
   if ((await stat(versionDirectory).catch(() => null))?.isDirectory()) {

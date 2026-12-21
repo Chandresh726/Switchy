@@ -7,7 +7,9 @@ const ALGORITHM = "aes-256-gcm";
 const KEY_LENGTH = 32;
 const SALT_LENGTH = 32;
 const IV_LENGTH = 16;
+const MAX_DERIVED_KEY_CACHE_SIZE = 128;
 let cachedSecret: string | null = null;
+const derivedKeyCache = new Map<string, Buffer>();
 
 function readSecretFromFile(filePath: string): string | null {
   if (!fs.existsSync(filePath)) {
@@ -55,18 +57,33 @@ function getOrCreateLocalSecret(): string {
   }
 }
 
+function getCachedDerivedKey(saltKey: string): Buffer | undefined {
+  const cached = derivedKeyCache.get(saltKey);
+  if (!cached) return undefined;
+  derivedKeyCache.delete(saltKey);
+  derivedKeyCache.set(saltKey, cached);
+  return cached;
+}
+
+function cacheDerivedKey(saltKey: string, key: Buffer): void {
+  if (derivedKeyCache.has(saltKey)) {
+    derivedKeyCache.delete(saltKey);
+  } else if (derivedKeyCache.size >= MAX_DERIVED_KEY_CACHE_SIZE) {
+    const oldestKey = derivedKeyCache.keys().next().value;
+    if (oldestKey !== undefined) derivedKeyCache.delete(oldestKey);
+  }
+  derivedKeyCache.set(saltKey, key);
+}
+
 function deriveKey(secret: string, salt: Buffer): Buffer {
   return scryptSync(secret, salt, KEY_LENGTH);
 }
 
-function getKey(salt: Buffer): Buffer {
-  return deriveKey(getOrCreateLocalSecret(), salt);
-}
-
 function encryptValue(value: string): string {
+  const secret = getOrCreateLocalSecret();
   const salt = randomBytes(SALT_LENGTH);
   const iv = randomBytes(IV_LENGTH);
-  const key = getKey(salt);
+  const key = deriveKey(secret, salt);
   const cipher = createCipheriv(ALGORITHM, key, iv);
 
   const encrypted = Buffer.concat([
@@ -74,8 +91,10 @@ function encryptValue(value: string): string {
     cipher.final(),
   ]);
   const tag = cipher.getAuthTag();
+  const saltB64 = salt.toString("base64");
+  cacheDerivedKey(saltB64, key);
 
-  return `${salt.toString("base64")}:${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
+  return `${saltB64}:${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
 }
 
 class DecryptionError extends Error {
@@ -98,10 +117,16 @@ function decryptValue(encryptedData: string): string {
     const tag = Buffer.from(tagB64, "base64");
     const encrypted = Buffer.from(encryptedB64, "base64");
 
-    const key = getKey(salt);
+    const secret = getOrCreateLocalSecret();
+    const saltKey = salt.toString("base64");
+    const cachedKey = getCachedDerivedKey(saltKey);
+    const key = cachedKey ?? deriveKey(secret, salt);
     const decipher = createDecipheriv(ALGORITHM, key, iv);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    if (!cachedKey) {
+      cacheDerivedKey(saltKey, key);
+    }
     return decrypted.toString("utf8");
   } catch (error) {
     if (error instanceof DecryptionError) {

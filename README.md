@@ -1,225 +1,138 @@
 # Switchy
 
-Switchy is a local-first job scraping, matching, and tracking app built with Next.js, TypeScript, Drizzle ORM (SQLite), and Shadcn UI.
+Switchy is a local-first job scraping, AI matching, and application tracking app built with Next.js, TypeScript, Drizzle ORM (SQLite), and Shadcn UI.
 
-It helps you discover jobs from multiple ATS platforms, match them against your profile/resume with AI, generate outreach content, and track everything locally.
+## Quick Start (CLI)
 
-## Run Switchy
-
-After the stable package is published, users only need Node.js 24:
+Requires Node.js `24`:
 
 ```bash
 npx @chandresh726/switchy@latest start
 npx @chandresh726/switchy@latest status
 npx @chandresh726/switchy@latest stop
+npx @chandresh726/switchy@latest update
 ```
 
-The first start downloads and checksum-verifies the runtime for the current
-operating system, installs the required Chromium build, migrates the local
-database, and starts Switchy on
-[http://127.0.0.1:6767](http://127.0.0.1:6767). Later starts reuse the local
-runtime. Run `npx @chandresh726/switchy@latest update` to install the latest
-stable application release.
+First start downloads and checksum-verifies the platform runtime (`darwin-arm64`, `linux-x64`, `linux-arm64`, `win32-x64`), installs Playwright Chromium, runs migrations, and serves on `http://127.0.0.1:6767`. See the [CLI documentation](packages/cli/README.md) for all commands (`logs`, `restart`, `doctor`, `startup`, staged updates).
 
-## Current Capabilities
+- Support & bug reports: [GitHub Issues](https://github.com/Chandresh726/Switchy/issues)
+- Published builds & changelogs: [GitHub Releases](https://github.com/Chandresh726/Switchy/releases)
 
-- Scrape jobs from `Greenhouse`, `Lever`, `Ashby`, `Eightfold`, `Workday`, `ServiceNow`, `TurboHire`, `MynextHire`, `Uber`, `Google`, `Atlassian`, `Rippling`, `Visa`, `Jobvite`, `TalentBrew`, `Oracle Recruiting`, and `Phenom`
-- Track companies (single and bulk operations), with support for custom career pages + manual ATS override
-- Manage a job pipeline with filters, search, sorting, saved/applied tabs, and match score views
-- Upload and parse resumes, then manage profile, skills, experience, and education data
-- Configure AI job analysis and matching with optional fallback models, shared quota cooldowns, and bounded retry, concurrency, and timeout controls
-- Generate AI referral messages and cover letters per job, with editable AI history
-- Run scheduled scraping through a crash-recoverable local queue and review scrape/match/AI histories
-- Receive native macOS alerts for strong matches found by automatic scrape runs
-- Keep data local in `~/.switchy` (database, uploads, encryption secret)
+## AI Provider Setup
 
-## Supported AI Providers
+AI features are optional and configured in **Settings**:
 
-- Anthropic
-- OpenAI
-- Google Gemini
-- OpenRouter
-- Cerebras
-- Groq
-- NVIDIA (NIM)
-- Codex CLI (uses the CLI's existing login; no credential is stored by Switchy)
-- OpenCode (uses OpenCode's existing provider configuration; no credential is stored by Switchy)
-
-See [provider setup and lifecycle](docs/ai-providers.md) for connection checks, CLI authentication, and manual model catalogs.
-
-## Prerequisites
-
-- Node.js `v24`
-- Internet access on first CLI start (the runtime and Playwright Chromium are
-  downloaded automatically)
-- AI provider credentials (optional, only required for AI-powered features)
-- Optional local CLI provider: an installed and authenticated `codex` or `opencode` executable
-- Native job-match notifications require macOS 12 or newer; other platforms
-  report notifications as unavailable
-
-Source development additionally requires `pnpm` and native build tools for
-`better-sqlite3`. On macOS, `pnpm dev` also builds a headless Switchy
-notification helper automatically; it does not install a separate application.
+- **API providers**: Anthropic, OpenAI, Google Gemini, OpenRouter, Cerebras, Groq, NVIDIA (NIM), and custom OpenAI-compatible endpoints. API keys and custom headers are encrypted in local SQLite using `encryption.secret`. Custom endpoints default to automatic `/models` discovery with optional manual model IDs.
+- **Local CLI providers**: Codex CLI (`codex`) and OpenCode (`opencode`) reuse their existing local CLI authentication; Switchy stores no credentials for them. Executable path overrides autosave per provider.
+- **Refreshing catalogs**: Use **Refresh models** in Settings after signing into a local CLI externally or updating credentials. Failed refreshes keep existing configuration intact.
 
 ## Source Development
 
+### Prerequisites
+
+- Node.js `24` (`>=24 <25`)
+- `pnpm` (`12.23.0` via Corepack)
+- Native build tools for `better-sqlite3`
+- macOS `12+` for native job-match notifications (`pnpm dev` / `pnpm start` build the headless helper automatically; other platforms report notifications as unavailable)
+
+### Commands
+
 ```bash
 pnpm install
-pnpm dev
+pnpm dev              # Local dev server on http://127.0.0.1:3000 (auto-migrates DB)
+pnpm build            # Production build
+pnpm start            # Production server on http://127.0.0.1:6767 (auto-migrates DB; PORT overrides the port)
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Verification and tooling:
 
-Switchy intentionally binds to `127.0.0.1` and accepts connections only from
-the same device. It is not a LAN or internet-facing service, and the local
-request marker used by browser mutations is request-integrity protection rather
-than a user authentication system.
+| Command | Purpose |
+| --- | --- |
+| `pnpm verify` | Root lint, typecheck, deadcode, tests, CLI check/build, audit, and production build |
+| `pnpm verify:all` | `pnpm verify` plus `landing:verify` and `video:verify` |
+| `pnpm distribution:verify` | CLI typecheck/build plus distribution and local-layout unit tests |
+| `pnpm test:run` | Run unit, integration, and UI Vitest projects once (`test:unit`, `test:integration`, `test:ui`, `test:coverage`) |
+| `pnpm db:generate` / `pnpm db:migrate` / `pnpm db:studio` | Generate, apply, or inspect Drizzle SQLite migrations |
+| `pnpm runtime:package` | Package standalone runtime for the current platform |
+| `pnpm release:version <patch\|minor\|major\|x.y.z>` | Bump the single release version in `packages/cli/package.json` |
 
-## Production
+Switchy intentionally binds to `127.0.0.1` only; it is not a LAN or internet-facing service.
+
+## Code Map & Guardrails
+
+- **Authoritative code & config**:
+  - Database schema & migrations: [lib/db/schema.ts](lib/db/schema.ts), [drizzle/](drizzle/), [drizzle.config.ts](drizzle.config.ts)
+  - API routes & shared Zod contracts: [app/api/](app/api/), [lib/api/contracts/](lib/api/contracts/)
+  - AI providers, local CLI adapters & runtime: [lib/ai/](lib/ai/)
+  - Scrapers & durable SQLite work queue: [lib/scraper/](lib/scraper/)
+  - Local state layout, backup & restore: [lib/state/](lib/state/)
+  - Scheduler host integration: [lib/jobs/scheduler-host.ts](lib/jobs/scheduler-host.ts), [scripts/scheduler-host.ts](scripts/scheduler-host.ts)
+  - CLI package & CI/release workflows: [packages/cli/](packages/cli/), [.github/workflows/](.github/workflows/)
+  - Verification configs: [eslint.config.mjs](eslint.config.mjs), [knip.jsonc](knip.jsonc), [vitest.config.mts](vitest.config.mts)
+- **Contributor & agent guardrails**:
+  - Use `pnpm` exclusively (never `npm` or `yarn`).
+  - Keep automated/agent checks bounded: never start long-running servers (`pnpm dev`, `pnpm start`, `pnpm db:studio`); run `pnpm verify`, `pnpm verify:all`, or `pnpm distribution:verify`.
+  - Migrations are schema-generated and append-only: edit `lib/db/schema.ts`, then run `pnpm db:generate` and `pnpm db:migrate`. Never hand-write raw SQL migrations.
+  - Keep test data isolated: integration tests run against temporary SQLite databases (and `SWITCHY_HOME` overrides `~/.switchy` for isolated installs). Production modules must not import `@test/*`.
+
+## Data Storage & Encryption Secret
+
+All local state stays under `~/.switchy/` (overridable via absolute `SWITCHY_HOME`; no `.env` required):
+
+- `data/development/` and `data/production/` — each holds `switchy.db`, `uploads/`, and `encryption.secret`
+- `app/versions/` — installed CLI runtimes
+- `runtime/`, `logs/`, `cache/`, `update-snapshots/` — process metadata, logs, browser/download caches, and rollback snapshots
+
+Back up `encryption.secret` alongside `switchy.db`. Losing `encryption.secret` means stored provider API keys cannot be decrypted and must be re-entered.
+
+## Backup, Recovery & Health
+
+Store snapshots outside the repository and outside `~/.switchy`:
 
 ```bash
-pnpm build
-pnpm start
+pnpm state:backup -- --environment production --output ~/switchy-backups/production-backup
+pnpm state:backup:verify -- --from ~/switchy-backups/production-backup
 ```
 
-Database migrations run automatically before `pnpm dev` and `pnpm start`.
-Production mode is also bound to `127.0.0.1`; use it only from the device where
-Switchy is running.
+`state:backup` uses SQLite's online backup API, copies `uploads/` and `encryption.secret` (when present), and verifies checksums and SQLite integrity (aborting if a concurrent DB write occurs).
 
-Job and people search intentionally use bounded SQLite substring queries. This
-keeps the local installation and generated migration chain simple. Revisit an
-FTS index only if a representative local database of at least 50,000 jobs has a
-repeatable search latency above 250 ms on supported hardware; until then,
-bounded query text and paginated responses are the preferred tradeoff.
-
-## Data Storage
-
-- Development data: `~/.switchy/data/development/`
-- Production data: `~/.switchy/data/production/`
-- Installed application versions: `~/.switchy/app/versions/`
-- Process metadata: `~/.switchy/runtime/`
-- Logs: `~/.switchy/logs/`
-- Download and browser caches: `~/.switchy/cache/`
-- Automatic update and migration snapshots: `~/.switchy/update-snapshots/`
-
-Each data directory contains its own `switchy.db`, `uploads/`, and
-`encryption.secret`. Existing `~/.switchy` and `~/.switchy/dev` data is
-snapshotted and moved into this unified layout automatically on the first
-start. No `.env` setup is required for standard local usage.
-
-## Scraper Internals
-
-Scraping is API-first with direct HTTP and browser fallbacks where a platform requires them. Manual refreshes, scheduled runs, retries, cancellation, and restart recovery share a durable SQLite work queue. See [Scraper Architecture](docs/scraper-architecture.md) for the platform decision tree, reliability guarantees, tuning, and recovery runbook.
-
-## AI Internals
-
-AI execution, evidence-based matching, grounded writing, resume parsing, privacy boundaries, and queue recovery are described in [AI Architecture](docs/ai-architecture.md).
-
-## Backend Internals
-
-The local API, request contracts, application-service boundaries, SQLite
-transactions, automatic migrations, filesystem ownership, health reporting, and
-recovery procedures are described in [Backend Architecture](docs/backend-architecture.md).
-
-Every JSON endpoint validates path, query, request, and client-consumed response
-data with shared Zod contracts. Failures use a stable envelope containing
-`error`, `code`, optional `details`, and `requestId`; the same request ID is
-returned in the `x-request-id` header. Mutation requests additionally require
-same-origin local request validation and the `x-switchy-request` marker.
-
-The browser-side contract flow, typed feature-client rule, query-cache
-ownership, error/request-ID behavior, streaming and download exceptions, and
-the route compatibility matrix are documented in
-[Frontend API Integration](docs/frontend-integration.md). Runtime readiness,
-database status, scheduler initialization, and queue recovery are shown in the
-existing Settings System Info card.
-
-## Useful Commands
-
-| Command | Description |
-|---------|-------------|
-| `pnpm dev` | Start local app (development mode) |
-| `pnpm build` | Build for production |
-| `pnpm start` | Start production server |
-| `pnpm distribution:verify` | Verify the CLI and local-layout distribution contracts |
-| `pnpm runtime:package` | Package the current platform's standalone runtime |
-| `pnpm lint` | Run ESLint |
-| `pnpm typecheck` | Run TypeScript without emitting files |
-| `pnpm deadcode` | Reject unused root-app files, exports, and dependencies |
-| `pnpm test:run` | Run tests once |
-| `pnpm audit` | Check all production and development dependencies |
-| `pnpm audit:prod` | Check shipped dependencies for known vulnerabilities |
-| `pnpm verify` | Run lint, typecheck, tests, production audit, and production build |
-| `pnpm verify:all` | Run root verification plus landing app verification |
-| `pnpm db:generate` | Generate Drizzle migrations from schema changes |
-| `pnpm db:migrate` | Apply Drizzle migrations |
-| `pnpm db:studio` | Open Drizzle Studio |
-| `pnpm state:backup -- --environment production\|development --output <directory>` | Create and verify a local-state snapshot |
-| `pnpm state:backup:verify -- --from <snapshot-directory>` | Verify an existing snapshot without restoring it |
-| `pnpm state:restore -- --environment production\|development --from <snapshot-directory> --replace` | Replace stopped local state from a verified snapshot |
-
-## Encryption Secret
-
-Switchy stores the API-key encryption secret in the local state directory, not in `.env`:
-
-- Development: `~/.switchy/data/development/encryption.secret`
-- Production: `~/.switchy/data/production/encryption.secret`
-
-Back up this file with the matching database. Losing it means stored provider API keys cannot be decrypted and must be re-entered.
-
-## Local Backup and Recovery
-
-Store snapshots outside the Switchy repository and outside `~/.switchy`. The
-backup command uses SQLite's online backup API, so the database copy remains
-consistent while Switchy is running. It then copies the uploads tree and the matching
-encryption secret when that file exists, then verifies checksums and SQLite
-integrity before reporting success. If any application database write occurs while
-files are being copied, backup aborts without publishing a snapshot. Retry when
-local write activity is idle, or stop Switchy first to guarantee a quiet backup.
+Stop `pnpm dev` or `pnpm start` before restoring:
 
 ```bash
-pnpm state:backup -- --environment production --output ~/switchy-backups/production-2026-07-16
-pnpm state:backup:verify -- --from ~/switchy-backups/production-2026-07-16
+pnpm state:restore -- --environment production --from ~/switchy-backups/production-backup --replace
 ```
 
-Use `development` for `~/.switchy/data/development`. A snapshot without an encryption secret
-is valid only when the source state did not have one; stored encrypted provider
-keys require the secret from the same snapshot.
+`state:restore` validates the snapshot, stages it, saves an automatic rollback snapshot under `~/.switchy/update-snapshots/`, and requires `--replace`. Use `development` in place of `production` for development state.
 
-Stop `pnpm dev` or `pnpm start` before restoring. Restore validates the source
-before changing current state, builds and validates a sibling staging directory,
-and requires `--replace` to make the destructive choice explicit:
+Local health endpoints (no secrets or raw errors exposed):
+
+- `GET /api/health/live` — process liveness
+- `GET /api/health/ready` — `200` when SQLite, scheduler startup, and queue recovery are ready (`503` otherwise)
+- `GET /api/health/runtime` — sanitized queue age, expired leases, and subsystem status
+
+## Scheduler Host (Source Checkouts)
 
 ```bash
-pnpm state:restore -- --environment production --from ~/switchy-backups/production-2026-07-16 --replace
+pnpm scheduler:host            # Show status
+pnpm scheduler:host install    # Install LaunchAgents
+pnpm scheduler:host sync       # Sync LaunchAgents
+pnpm scheduler:host uninstall  # Remove LaunchAgents
 ```
 
-Before switching directories, restore creates a verified automatic rollback
-snapshot under `~/.switchy/update-snapshots` and prints its location. Keep that
-snapshot until the restored application starts successfully and the expected
-profile, resumes, uploads, companies, and job history are present. If restore is
-interrupted before activation or staged validation fails, the current state is
-left unchanged. Production and development restore operate on separate data
-directories.
+`scripts/scheduler-host.ts` manages macOS LaunchAgents for source checkouts. Installed CLI runtimes manage login startup via `switchy startup enable|disable|status` or **Settings**.
 
-## Local Health and Recovery
+## Release Workflow
 
-The health endpoints are local diagnostics and do not expose secrets or raw
-error messages:
+The Windows beta workflow builds `vX.Y.Z-beta.N` tags. A beta-capable CLI can install one explicitly with `switchy start --app-version X.Y.Z-beta.N`. Regular update discovery stays on stable releases.
 
-- `GET /api/health/live` confirms that the Next.js process can answer requests.
-- `GET /api/health/ready` returns `200` only when SQLite, scheduler startup, and
-  durable scrape/match recovery are ready; otherwise it returns `503`.
-- `GET /api/health/runtime` reports sanitized queue age, expired lease count,
-  recovery/dispatch timestamps, and the latest subsystem error code.
+`packages/cli/package.json` is the single source of truth for the release version (the private root `package.json` must not define `version`). Releases are append-only—never overwrite an existing tag, GitHub release, or npm version.
 
-If readiness fails, stop the app before changing local state. Verify the latest
-snapshot, restore it with `--replace` when database integrity or migrations are
-the cause, then restart Switchy and recheck readiness. Provider availability is
-nonessential and does not make the web application unready. See the
-[Backend Architecture recovery runbook](docs/backend-architecture.md#recovery-runbook)
-for the complete sequence.
+1. Bump version: `pnpm release:version patch` (or `minor`, `major`, or an exact `X.Y.Z`).
+2. Run `pnpm verify:all` (and optionally `pnpm runtime:package` + `node scripts/smoke-runtime.mjs` for a local runtime smoke test).
+3. Merge to `main` and wait for the `main` [CI workflow](.github/workflows/ci.yml) to pass.
+4. Create and push the matching stable tag `vX.Y.Z`.
+5. [`.github/workflows/release.yml`](.github/workflows/release.yml) validates the tag on `main` and green CI, builds and smoke-tests runtimes (`linux-x64`, `linux-arm64`, `darwin-arm64`, `win32-x64`), packs `@chandresh726/switchy`, creates `switchy-manifest.json` (`node scripts/create-release-manifest.mjs`), publishes the immutable GitHub release, verifies published assets (`node scripts/verify-published-release.mjs assets`), and publishes/verifies npm via OIDC trusted publishing when `NPM_TRUSTED_PUBLISHING_READY` is `true`.
 
 ## License
 
-Switchy is available under the [MIT License](LICENSE).
+Switchy is available under the [MIT License](LICENSE). See also [packages/cli/LICENSE](packages/cli/LICENSE) and [demo-video/MUSIC-LICENSE.md](demo-video/MUSIC-LICENSE.md).

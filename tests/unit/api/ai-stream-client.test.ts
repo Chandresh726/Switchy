@@ -83,4 +83,27 @@ describe("AI content stream client", () => {
       "Streaming response is unavailable"
     );
   });
+
+  it("cancels and releases the stream reader when an error frame interrupts an open stream", async () => {
+    const cancel = vi.fn();
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(event("error", {
+          code: "provider_failed",
+          message: "Provider failed",
+          requestId: "req-cancel",
+        })));
+      },
+      cancel,
+    });
+    const response = new Response(stream);
+
+    await expect(consumeAIContentStream(response, vi.fn())).rejects.toMatchObject({
+      code: "provider_failed",
+      requestId: "req-cancel",
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(stream.locked).toBe(false);
+  });
 });

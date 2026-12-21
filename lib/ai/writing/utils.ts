@@ -1,40 +1,7 @@
 import { eq } from "drizzle-orm";
 
-import { fetchCandidateProfileSnapshot } from "@/lib/ai/profile/profile-snapshot";
 import { db } from "@/lib/db";
 import { jobs, companies } from "@/lib/db/schema";
-
-export interface CandidateProfileData {
-  name: string;
-  summary: string | null;
-  skills: Array<{ name: string; category: string | null }>;
-  experience: Array<{ title: string; company: string; description: string | null }>;
-  education: Array<{ degree: string; institution: string; field: string | null }>;
-}
-
-export async function fetchCandidateProfile(): Promise<CandidateProfileData | null> {
-  const snapshot = await fetchCandidateProfileSnapshot();
-  if (!snapshot) return null;
-
-  return {
-    name: snapshot.profile.name || "",
-    summary: snapshot.profile.summary,
-    skills: snapshot.skills.map((s) => ({
-      name: s.name,
-      category: s.category,
-    })),
-    experience: snapshot.experience.map((e) => ({
-      title: e.title,
-      company: e.company,
-      description: e.description,
-    })),
-    education: snapshot.education.map((e) => ({
-      degree: e.degree,
-      institution: e.institution,
-      field: e.field,
-    })),
-  };
-}
 
 export interface JobDataWithCompany {
   id: number;

@@ -37,6 +37,20 @@ export interface ScrapeSessionProjectionStore {
   recoverCommittedQueueItems(): Promise<number>;
 }
 
+const COMMITTED_SCRAPE_COLUMNS = {
+  companyName: companies.name,
+  logId: scrapingLogs.id,
+  status: scrapingLogs.status,
+  jobsFound: scrapingLogs.jobsFound,
+  jobsAdded: scrapingLogs.jobsAdded,
+  jobsUpdated: scrapingLogs.jobsUpdated,
+  jobsFiltered: scrapingLogs.jobsFiltered,
+  jobsArchived: scrapingLogs.jobsArchived,
+  platform: scrapingLogs.platform,
+  duration: scrapingLogs.duration,
+  errorMessage: scrapingLogs.errorMessage,
+};
+
 export class DrizzleScrapeSessionProjectionStore
   implements ScrapeSessionProjectionStore
 {
@@ -73,17 +87,7 @@ export class DrizzleScrapeSessionProjectionStore
     const committed = await this.database
       .select({
         companyId: scrapingLogs.companyId,
-        companyName: companies.name,
-        logId: scrapingLogs.id,
-        status: scrapingLogs.status,
-        jobsFound: scrapingLogs.jobsFound,
-        jobsAdded: scrapingLogs.jobsAdded,
-        jobsUpdated: scrapingLogs.jobsUpdated,
-        jobsFiltered: scrapingLogs.jobsFiltered,
-        jobsArchived: scrapingLogs.jobsArchived,
-        platform: scrapingLogs.platform,
-        duration: scrapingLogs.duration,
-        errorMessage: scrapingLogs.errorMessage,
+        ...COMMITTED_SCRAPE_COLUMNS,
       })
       .from(scrapingLogs)
       .leftJoin(companies, eq(companies.id, scrapingLogs.companyId))
@@ -113,17 +117,7 @@ export class DrizzleScrapeSessionProjectionStore
     const committed = await this.database
       .select({
         sessionId: scrapingLogs.sessionId,
-        companyName: companies.name,
-        logId: scrapingLogs.id,
-        status: scrapingLogs.status,
-        jobsFound: scrapingLogs.jobsFound,
-        jobsAdded: scrapingLogs.jobsAdded,
-        jobsUpdated: scrapingLogs.jobsUpdated,
-        jobsFiltered: scrapingLogs.jobsFiltered,
-        jobsArchived: scrapingLogs.jobsArchived,
-        platform: scrapingLogs.platform,
-        duration: scrapingLogs.duration,
-        errorMessage: scrapingLogs.errorMessage,
+        ...COMMITTED_SCRAPE_COLUMNS,
       })
       .from(scrapingLogs)
       .leftJoin(companies, eq(companies.id, scrapingLogs.companyId))
@@ -155,17 +149,7 @@ export class DrizzleScrapeSessionProjectionStore
           .select({
             itemId: scrapeQueueItems.id,
             companyId: scrapeQueueItems.companyId,
-            companyName: companies.name,
-            logId: scrapingLogs.id,
-            status: scrapingLogs.status,
-            jobsFound: scrapingLogs.jobsFound,
-            jobsAdded: scrapingLogs.jobsAdded,
-            jobsUpdated: scrapingLogs.jobsUpdated,
-            jobsFiltered: scrapingLogs.jobsFiltered,
-            jobsArchived: scrapingLogs.jobsArchived,
-            platform: scrapingLogs.platform,
-            duration: scrapingLogs.duration,
-            errorMessage: scrapingLogs.errorMessage,
+            ...COMMITTED_SCRAPE_COLUMNS,
           })
           .from(scrapeQueueItems)
           .innerJoin(

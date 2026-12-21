@@ -21,8 +21,17 @@ export function proxy(request: NextRequest): NextResponse {
   if (isUpdateMaintenance() && request.nextUrl.pathname.startsWith("/api/")
     && !request.nextUrl.pathname.startsWith("/api/health/")
     && !request.nextUrl.pathname.startsWith("/api/lifecycle")) {
-    return NextResponse.json({ error: "Switchy is updating. Please wait.", code: "update_in_progress" },
-      { status: 503, headers: { "Retry-After": "5", "Cache-Control": "no-store" } });
+    return apiErrorResponse(
+      {
+        error: "Switchy is updating. Please wait.",
+        code: "update_in_progress",
+      },
+      503,
+      {
+        context,
+        headers: { "Retry-After": "5", "Cache-Control": "no-store" },
+      }
+    );
   }
 
   const requestHeaders = new Headers(request.headers);

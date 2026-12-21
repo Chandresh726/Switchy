@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { AIUsageOverview } from "@/components/history/ai-usage-overview";
 import { AIRunTelemetry } from "@/components/history/shared/ai-run-telemetry";
 import { StatusRail } from "@/components/history/shared/session-primitives";
@@ -24,6 +25,7 @@ import { getContentTypeLabel, getWorkspacePathWithVariant } from "@/lib/ai/writi
 import { deleteAIContent, getAIHistory, getAIHistoryDetail } from "@/lib/api/clients/ai";
 import { getApiErrorMessage } from "@/lib/api/error-presentation";
 import type { AIHistorySummary } from "@/lib/api/contracts/ai";
+import { useHistoryPagination } from "@/lib/hooks/use-history-pagination";
 import { cn } from "@/lib/utils";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -131,18 +133,13 @@ function AIHistoryCard({ content, isDeleting, onClick, onDelete }: AIHistoryCard
       >
         <div className="flex items-start gap-3">
           <div className="shrink-0">
-            {content.companyLogoUrl ? (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                src={content.companyLogoUrl}
-                alt={content.companyName || "Company"}
-                className="size-10 rounded-lg bg-muted object-contain p-1.5"
-              />
-            ) : (
-              <div className="flex size-10 items-center justify-center rounded-lg bg-muted text-sm font-medium text-muted-foreground">
-                {(content.companyName || "?").charAt(0).toUpperCase()}
-              </div>
-            )}
+            <CompanyLogo
+              name={content.companyName}
+              logoUrl={content.companyLogoUrl}
+              className="size-10 rounded-lg"
+              imageClassName="p-1.5"
+              fallbackClassName="text-sm font-medium"
+            />
           </div>
 
           <div className="flex min-w-0 flex-1 items-start justify-between gap-3">
@@ -245,15 +242,12 @@ function AIHistoryCard({ content, isDeleting, onClick, onDelete }: AIHistoryCard
 export default function AIWritingHistoryPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
   const [deletingId, setDeletingId] = useState<number | null>(null);
-
-  const { data, error, isError, isLoading, refetch } = useQuery({
-    queryKey: [...queryKeys.ai.history(), { limit: pageSize, offset: (currentPage - 1) * pageSize }],
-    queryFn: async () => {
-      return getAIHistory({ limit: pageSize, offset: (currentPage - 1) * pageSize });
-    },
+  const { data, error, isError, isLoading, refetch, setCurrentPage, totalCount, paginationProps } = useHistoryPagination({
+    defaultPageSize: 25,
+    keepPrevious: false,
+    queryKey: (pageQuery) => [...queryKeys.ai.history(), pageQuery],
+    queryFn: getAIHistory,
   });
 
   const deleteMutation = useMutation({
@@ -317,6 +311,10 @@ export default function AIWritingHistoryPage() {
           fallbackMessage="AI content history could not be loaded."
           onRetry={() => void refetch()}
         />
+      ) : contents.length === 0 && totalCount > 0 ? (
+        <div className="flex items-center justify-center py-12">
+          <Loader2 className="h-8 w-8 animate-spin text-purple-500" />
+        </div>
       ) : contents.length === 0 ? (
         <div className="flex flex-col items-center justify-center px-4 py-16">
           <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-card">
@@ -351,11 +349,7 @@ export default function AIWritingHistoryPage() {
           </div>
         </div>
       ))}
-      {data && data.pagination.total > 0 ? <Pagination
-        currentPage={currentPage} totalPages={Math.max(1, Math.ceil(data.pagination.total / pageSize))}
-        totalCount={data.pagination.total} pageSize={pageSize} itemLabel="items"
-        onPageChange={setCurrentPage} onPageSizeChange={(size) => { setPageSize(size); setCurrentPage(1); }}
-      /> : null}
+      {data && totalCount > 0 ? <Pagination {...paginationProps} itemLabel="items" /> : null}
     </div>
   );
 }

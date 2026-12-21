@@ -120,6 +120,7 @@ describe("scheduler host agents", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     usePlatform(realPlatform);
     useGetuid(realGetuid);
   });
@@ -232,5 +233,51 @@ describe("scheduler host agents", () => {
     } finally {
       rmSync(runtimeDirectory, { recursive: true, force: true });
     }
+  });
+
+  it("uses PORT or lifecycle.json port for both macOS server and tick launch agents", async () => {
+    vi.stubEnv("PORT", "7777");
+    let host = await import("@/lib/jobs/scheduler-host");
+
+    await expect(host.syncSchedulerHost()).resolves.toBe("installed");
+    expect(store.files.get(plistPath("com.switchy.app"))).toContain(
+      "<key>PORT</key>\n    <string>7777</string>"
+    );
+    expect(store.files.get(plistPath("com.switchy.scheduler-tick"))).toContain(
+      "http://127.0.0.1:7777/api/scheduler/recover"
+    );
+
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    const customRoot = path.join(os.tmpdir(), "switchy-port-home");
+    vi.stubEnv("SWITCHY_HOME", customRoot);
+    vi.stubEnv("PORT", "invalid-port");
+    store.files.set(
+      path.join(customRoot, "runtime", "lifecycle.json"),
+      JSON.stringify({
+        startAtLogin: false,
+        openAtLogin: false,
+        automaticUpdates: false,
+        running: true,
+        port: 8888,
+      })
+    );
+    host = await import("@/lib/jobs/scheduler-host");
+
+    await expect(host.resolveSchedulerServerPort()).resolves.toBe(8888);
+    await expect(host.syncSchedulerHost()).resolves.toBe("installed");
+    expect(store.files.get(plistPath("com.switchy.app"))).toContain(
+      "<key>PORT</key>\n    <string>8888</string>"
+    );
+    expect(store.files.get(plistPath("com.switchy.scheduler-tick"))).toContain(
+      "http://127.0.0.1:8888/api/scheduler/recover"
+    );
+
+    await expect(host.installSchedulerHost(process.cwd(), 0)).rejects.toThrow(
+      "Invalid scheduler server port"
+    );
+    await expect(host.installSchedulerHost(process.cwd(), 70_000)).rejects.toThrow(
+      "Invalid scheduler server port"
+    );
   });
 });

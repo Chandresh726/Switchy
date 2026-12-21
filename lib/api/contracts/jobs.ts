@@ -8,6 +8,15 @@ import {
 } from "@/lib/ai/artifacts/schemas";
 import { JOB_STATUSES } from "@/lib/jobs/status";
 
+import {
+  booleanStringSchema,
+  nullableIsoDateSchema,
+  numericIdParamsSchema,
+  paginationLimitSchema,
+  paginationOffsetSchema,
+  positiveIntegerIdSchema,
+} from "./common";
+
 export const jobStatusSchema = z.enum(JOB_STATUSES);
 
 const commaSeparated = <T extends z.ZodTypeAny>(item: T, maximum: number) =>
@@ -20,14 +29,12 @@ const commaSeparated = <T extends z.ZodTypeAny>(item: T, maximum: number) =>
 const isoDateInputSchema = z.union([z.date(), z.iso.datetime()]).transform(
   (value) => typeof value === "string" ? new Date(value) : value
 );
-const nullableIsoDateSchema = z.iso.datetime().nullable();
 
 export const jobsQuerySchema = z
   .object({
-    companyId: z.coerce.number().int().positive().optional(),
     scrapeSessionId: z.string().uuid().optional(),
     notificationId: z.string().uuid().optional(),
-    companyIds: commaSeparated(z.coerce.number().int().positive(), 100).optional(),
+    companyIds: commaSeparated(positiveIntegerIdSchema, 100).optional(),
     status: jobStatusSchema.optional(),
     excludeStatus: commaSeparated(jobStatusSchema, 6).optional(),
     minScore: z.coerce.number().min(0).max(100).optional(),
@@ -44,7 +51,7 @@ export const jobsQuerySchema = z
     locationSearch: z.string().trim().min(1).max(120).optional(),
     discoveredSince: isoDateInputSchema.optional(),
     updatedSince: isoDateInputSchema.optional(),
-    recentlyUpdated: z.enum(["true", "false"]).optional(),
+    recentlyUpdated: booleanStringSchema.optional(),
     viewedSince: isoDateInputSchema.optional(),
     appliedSince: isoDateInputSchema.optional(),
     sortBy: z
@@ -61,9 +68,9 @@ export const jobsQuerySchema = z
       ])
       .default("matchScore"),
     sortOrder: z.enum(["asc", "desc"]).default("desc"),
-    includeTotal: z.enum(["true", "false"]).optional(),
-    offset: z.coerce.number().int().nonnegative().max(1_000_000).default(0),
-    limit: z.coerce.number().int().positive().max(100).default(25),
+    includeTotal: booleanStringSchema.optional(),
+    offset: paginationOffsetSchema,
+    limit: paginationLimitSchema(100, 25),
   })
   .refine(
     ({ minScore, maxScore }) =>
@@ -76,7 +83,7 @@ export const jobsQuerySchema = z
     }
   );
 
-export const jobIdParamsSchema = z.object({ id: z.coerce.number().int().positive() });
+export const jobIdParamsSchema = numericIdParamsSchema;
 
 export const jobResourceUpdateBodySchema = z
   .object({

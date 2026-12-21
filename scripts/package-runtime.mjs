@@ -304,7 +304,6 @@ await build({
   format: "cjs",
   external: ["better-sqlite3"],
   alias: { "@": projectDirectory },
-  sourcemap: true,
 });
 await build({
   entryPoints: [path.join(projectDirectory, "packages/cli/src/lifecycle-worker.ts")],
@@ -321,7 +320,7 @@ await writeFile(
     version: releasePackageJson.version,
     target,
     lifecycleProtocol: 2,
-    browserMode: "headless-shell",
+    browserMode: target.startsWith("win32-") ? "chromium" : "headless-shell",
     nodeVersion: process.versions.node,
     builtAt: new Date().toISOString(),
   }, null, 2)}\n`

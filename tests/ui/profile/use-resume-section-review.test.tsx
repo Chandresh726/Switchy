@@ -1,11 +1,9 @@
-import type { ReactNode } from "react";
-
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
 import { useResumeSectionReview } from "@/components/profile/use-resume-section-review";
 import type { ResumeSectionReview } from "@/lib/profile/resume-review";
+import { createQueryClientWrapper, createTestQueryClient } from "@test/helpers/ui-query";
 
 const review = (key: number) => ({
   key,
@@ -26,9 +24,6 @@ const review = (key: number) => ({
 it("applies only accepted changes and resets dismissals for a new resume review", async () => {
   const onResolved = vi.fn();
   const apply = vi.fn().mockResolvedValue({ added: 1, updated: 0 });
-  const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false } },
-  });
   const { result, rerender } = renderHook(
     ({ reviewKey }) =>
       useResumeSectionReview({
@@ -40,9 +35,7 @@ it("applies only accepted changes and resets dismissals for a new resume review"
       }),
     {
       initialProps: { reviewKey: 1 },
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
+      wrapper: createQueryClientWrapper(createTestQueryClient()),
     },
   );
   act(() => result.current.removePendingChange("React"));

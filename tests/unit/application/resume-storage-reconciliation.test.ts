@@ -6,7 +6,6 @@ import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 const harness = createSqliteTestHarness("switchy-resume-storage-");
 
 afterEach(() => {
-  vi.doUnmock("@/lib/db");
   vi.doUnmock("@/lib/storage/files");
   vi.doUnmock("@/lib/ai/resume/repository");
   vi.doUnmock("@/lib/ai/resume/text-extraction");
@@ -16,13 +15,12 @@ afterEach(() => {
 
 describe("resume storage reconciliation", () => {
   it("recovers staged files, finishes deletes, and marks missing files idempotently", async () => {
-    const { database } = harness.createDatabase();
+    const { database } = harness.createMockedDatabase();
     const files = new Set([
       "resumes/.staging/two.txt.tmp",
       "resumes/.staging/orphan.txt.tmp",
       "resumes/three.txt",
     ]);
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/ai/resume/repository", () => ({ persistResumeVersion: vi.fn() }));
     vi.doMock("@/lib/ai/resume/text-extraction", () => ({ extractResumeText: vi.fn() }));
     vi.doMock("@/lib/ai/resume-parser", () => ({ parseResumeWithProvenance: vi.fn() }));
@@ -92,10 +90,9 @@ describe("resume storage reconciliation", () => {
   });
 
   it("continues reconciling later records after one record fails", async () => {
-    const { database } = harness.createDatabase();
+    const { database } = harness.createMockedDatabase();
     const files = new Set(["resumes/.staging/two.txt.tmp"]);
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/ai/resume/repository", () => ({ persistResumeVersion: vi.fn() }));
     vi.doMock("@/lib/ai/resume/text-extraction", () => ({ extractResumeText: vi.fn() }));
     vi.doMock("@/lib/ai/resume-parser", () => ({ parseResumeWithProvenance: vi.fn() }));

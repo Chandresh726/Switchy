@@ -1,7 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { queryKeys } from "@/lib/query-keys";
+import { createTestQueryClient, renderWithQueryClient } from "@test/helpers/ui-query";
 
 import type {
   ResumeHistoryDetailResponse,
@@ -81,15 +83,7 @@ describe("ResumeHistoryPage", () => {
         stats,
       })
     );
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ResumeHistoryPage />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<ResumeHistoryPage />);
 
     expect(await screen.findByText("latest-resume.pdf")).toBeTruthy();
     expect(screen.getByRole("link", { name: /latest-resume\.pdf/ })
@@ -113,6 +107,98 @@ describe("ResumeHistoryPage", () => {
     expect(screen.getByText("21-21 of 21 entries")).toBeTruthy();
   });
 
+  it("clamps back from a removed page and keeps page-size controls when results shrink to one page", async () => {
+    let total = 21;
+    mocks.getResumeHistoryList.mockImplementation(
+      async ({ limit = 20, offset = 0 }: { limit?: number; offset?: number } = {}) => ({
+        entries: offset >= total
+          ? []
+          : [entry(offset === 0 ? 1 : 21, offset === 0 ? "latest-resume.pdf" : "older-resume.pdf")],
+        pagination: {
+          total,
+          limit,
+          offset,
+          hasMore: offset + limit < total,
+        },
+        stats: { ...stats, totalUploads: total },
+      })
+    );
+    const { queryClient } = renderWithQueryClient(<ResumeHistoryPage />);
+
+    expect(await screen.findByText("latest-resume.pdf")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Page 2" }));
+    expect(await screen.findByText("older-resume.pdf")).toBeTruthy();
+
+    total = 15;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.resumeHistory.all });
+    });
+
+    expect(await screen.findByText("latest-resume.pdf")).toBeTruthy();
+    await waitFor(() => {
+      expect(mocks.getResumeHistoryList).toHaveBeenLastCalledWith({
+        limit: 20,
+        offset: 0,
+      });
+    });
+    expect(screen.getByRole("navigation", {
+      name: "Resume history pagination",
+    })).toBeTruthy();
+    expect(screen.getByText("1-15 of 15 entries")).toBeTruthy();
+  });
+
+  it("waits for an invalidated page 2 refetch to settle before clamping when results grow", async () => {
+    let resolvePage2: ((value: ResumeHistoryResponse) => void) | undefined;
+    mocks.getResumeHistoryList.mockImplementation(
+      async ({ limit = 20, offset = 0 }: { limit?: number; offset?: number } = {}) => {
+        if (offset === 20) {
+          return new Promise<ResumeHistoryResponse>((resolve) => {
+            resolvePage2 = resolve;
+          });
+        }
+        return {
+          entries: [entry(1, "latest-resume.pdf")],
+          pagination: { total: 21, limit, offset, hasMore: true },
+          stats,
+        };
+      }
+    );
+    const queryClient = createTestQueryClient();
+    const page2Key = queryKeys.resumeHistory.list({ limit: 20, offset: 20 });
+    queryClient.setQueryData<ResumeHistoryResponse>(page2Key, {
+      entries: [],
+      pagination: { total: 15, limit: 20, offset: 20, hasMore: false },
+      stats: { ...stats, totalUploads: 15 },
+    });
+    await queryClient.invalidateQueries({ queryKey: page2Key, refetchType: "none" });
+
+    renderWithQueryClient(<ResumeHistoryPage />, queryClient);
+
+    expect(await screen.findByText("latest-resume.pdf")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Page 2" }));
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(mocks.getResumeHistoryList).toHaveBeenCalledTimes(2);
+    expect(mocks.getResumeHistoryList).toHaveBeenLastCalledWith({
+      limit: 20,
+      offset: 20,
+    });
+
+    await act(async () => {
+      resolvePage2?.({
+        entries: [entry(21, "grown-resume.pdf")],
+        pagination: { total: 25, limit: 20, offset: 20, hasMore: false },
+        stats: { ...stats, totalUploads: 25 },
+      });
+    });
+
+    expect(await screen.findByText("grown-resume.pdf")).toBeTruthy();
+    expect(screen.getByText("21-25 of 25 entries")).toBeTruthy();
+    expect(mocks.getResumeHistoryList).toHaveBeenCalledTimes(2);
+  });
+
   it("hides pagination when all resume history entries fit on one page", async () => {
     mocks.getResumeHistoryList.mockResolvedValue({
       entries: [entry(1, "latest-resume.pdf")],
@@ -124,15 +210,7 @@ describe("ResumeHistoryPage", () => {
       },
       stats: { ...stats, totalUploads: 1 },
     });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ResumeHistoryPage />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<ResumeHistoryPage />);
 
     expect(await screen.findByText("latest-resume.pdf")).toBeTruthy();
     expect(screen.queryByRole("navigation", {
@@ -199,15 +277,7 @@ describe("ResumeHistoryPage", () => {
       },
     };
     mocks.getResumeHistoryDetail.mockResolvedValue(response);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ResumeHistoryDetail entryId="resume:1" />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<ResumeHistoryDetail entryId="resume:1" />);
 
     expect(await screen.findByRole("heading", { name: "latest-resume.pdf" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Extracted resume data" })).toBeTruthy();

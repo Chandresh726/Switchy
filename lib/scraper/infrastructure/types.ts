@@ -16,7 +16,8 @@ export interface ExistingJob {
   url: string;
   location?: string | null;
   status: string;
-  description: string | null;
+  description?: string | null;
+  hasDescription?: boolean;
   locationType?: Job["locationType"];
   department?: string | null;
   salary?: string | null;

@@ -998,4 +998,52 @@ describe("ScrapeCompanyPipeline", () => {
     }));
   });
 
+  it("does not archive open jobs when an uncorroborated empty feed returns partial/unknown completeness", async () => {
+    const existing: ExistingJob = {
+      id: 51,
+      externalId: "atlassian-101",
+      title: "Software Engineer",
+      url: "https://www.atlassian.com/company/careers/details/101",
+      status: "new",
+    };
+    const repository = createRepositoryMock({ existingJobs: [existing] });
+    const registry = createRegistryMock({
+      outcome: "partial",
+      listingCompleteness: "unknown",
+      totalListings: 0,
+      openExternalIds: [],
+      jobs: [],
+      issues: [
+        createScraperError(
+          "parse_error",
+          "Atlassian listings endpoint returned an uncorroborated empty feed; treating listing coverage as incomplete to avoid archiving open jobs."
+        ),
+      ],
+    });
+    const pipeline = new ScrapeCompanyPipeline(
+      repository,
+      registry,
+      new TitleBasedDeduplicationService(),
+      new DefaultFilterService(),
+      { autoMatchAfterScrape: false, defaultFilters: {} },
+      new StoredScrapeSettingsProvider(repository),
+      { matchingEnabled: async () => false, dispatchMatching: outboxMocks.dispatchPendingAIWork }
+    );
+
+    const result = await pipeline.scrape(company.id, {
+      sessionId: "atlassian-empty-feed",
+      triggerSource: "manual",
+    });
+
+    expect(result.outcome).toBe("partial");
+    expect(result.warnings?.[0]).toContain("uncorroborated empty feed");
+    expect(repository.persistScrapeResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        archiveMissing: false,
+        openExternalIds: [],
+        jobsToInsert: [],
+      })
+    );
+  });
+
 });

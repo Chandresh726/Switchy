@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   buildJobEvidenceInput,
@@ -10,15 +10,9 @@ import { insertJobsWithMatches } from "@test/helpers/match-fixtures";
 
 const harness = createSqliteTestHarness("switchy-match-presentation-");
 
-afterEach(() => {
-  vi.doUnmock("@/lib/db");
-  vi.resetModules();
-});
-
 describe("authoritative match presentation queries", () => {
   it("loads the exact current result and at most the latest stale fallback", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const { getMatchPresentations } = await import(
       "@/lib/ai/matcher/presentation"
     );
@@ -137,8 +131,7 @@ describe("authoritative match presentation queries", () => {
   });
 
   it("excludes current matches and inactive jobs from the unmatched discovery window", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const {
       getFreshUnmatchedJobCount,
       getFreshUnmatchedJobIds,

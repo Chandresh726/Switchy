@@ -20,6 +20,10 @@ export function useQueuedJobMatch({
   const [sessionId, setSessionId] = useState<string | null>(null);
   const session = useMatchSession(sessionId, {
     onSettled: () => setSessionId(null),
+    onPollError: (error) => {
+      toast.error(getApiErrorMessage(error, "Failed to load job match progress"));
+      setSessionId(null);
+    },
   });
   const mutation = useMutation({
     mutationFn: async () => {

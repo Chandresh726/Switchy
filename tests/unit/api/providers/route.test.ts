@@ -2,6 +2,8 @@ import { NextRequest } from "next/server";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
+
 vi.mock("server-only", () => ({}));
 
 const mocks = vi.hoisted(() => ({
@@ -136,10 +138,9 @@ describe("GET /api/providers", () => {
       baseUrl: "http://127.0.0.1:8317/v1",
       headerNames: ["X-Route"],
     });
-    const request = new NextRequest("http://localhost/api/providers", {
+    const response = await POST(createAuthenticatedRequest("/api/providers", {
       method: "POST",
-      headers: { origin: "http://localhost", "x-switchy-request": "true" },
-      body: JSON.stringify({
+      body: {
         provider: "custom",
         displayName: "Local proxy",
         apiFormat: "openai_chat_completions",
@@ -147,10 +148,8 @@ describe("GET /api/providers", () => {
         apiKey: "proxy-secret",
         headers: [{ name: "X-Route", value: "header-secret" }],
         manualModelIds: ["manual-model"],
-      }),
-    });
-
-    const response = await POST(request);
+      },
+    }));
     const body = await response.json();
 
     expect(response.status).toBe(201);
@@ -171,20 +170,17 @@ describe("GET /api/providers", () => {
     mocks.createProvider.mockRejectedValue(new Error(
       "Failed with proxy-secret and header-secret"
     ));
-    const request = new NextRequest("http://localhost/api/providers", {
+    const response = await POST(createAuthenticatedRequest("/api/providers", {
       method: "POST",
-      headers: { origin: "http://localhost", "x-switchy-request": "true" },
-      body: JSON.stringify({
+      body: {
         provider: "custom",
         displayName: "Local proxy",
         apiFormat: "openai_chat_completions",
         baseUrl: "http://127.0.0.1:8317/v1",
         apiKey: "proxy-secret",
         headers: [{ name: "X-Route", value: "header-secret" }],
-      }),
-    });
-
-    const response = await POST(request);
+      },
+    }));
     const serialized = JSON.stringify(await response.json());
 
     expect(response.status).toBe(500);
@@ -211,13 +207,10 @@ describe("GET /api/providers", () => {
       kind: "local_cli",
       selectable: false,
     });
-    const request = new NextRequest("http://localhost/api/providers", {
+    const response = await POST(createAuthenticatedRequest("/api/providers", {
       method: "POST",
-      headers: { origin: "http://localhost", "x-switchy-request": "true" },
-      body: JSON.stringify({ provider: "codex_cli" }),
-    });
-
-    const response = await POST(request);
+      body: { provider: "codex_cli" },
+    }));
     const body = await response.json();
 
     expect(response.status).toBe(201);
@@ -237,13 +230,10 @@ describe("GET /api/providers", () => {
       statusMessage: "Codex CLI is installed but not logged in.",
       lastCheckedAt: "2026-07-18T00:00:00.000Z",
     });
-    const request = new NextRequest("http://localhost/api/providers", {
+    const response = await POST(createAuthenticatedRequest("/api/providers", {
       method: "POST",
-      headers: { origin: "http://localhost", "x-switchy-request": "true" },
-      body: JSON.stringify({ provider: "codex_cli" }),
-    });
-
-    const response = await POST(request);
+      body: { provider: "codex_cli" },
+    }));
 
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({

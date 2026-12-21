@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { EducationEditor } from "@/components/profile/education-editor";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
-const { applyResumeSection, createEducation, getEducation, updateEducation } = vi.hoisted(() => ({
+const { applyResumeSection, createEducation, updateEducation } = vi.hoisted(() => ({
   applyResumeSection: vi.fn().mockResolvedValue({
     added: 2,
     updated: 0,
@@ -13,7 +13,6 @@ const { applyResumeSection, createEducation, getEducation, updateEducation } = v
     invalidSkipped: 0,
   }),
   createEducation: vi.fn().mockResolvedValue([]),
-  getEducation: vi.fn().mockResolvedValue([]),
   updateEducation: vi.fn(),
 }));
 
@@ -21,20 +20,12 @@ vi.mock("@/lib/api/clients/profile", () => ({
   applyResumeSection,
   createEducation,
   deleteEducation: vi.fn(),
-  getEducation,
   updateEducation,
 }));
 
 describe("EducationEditor", () => {
   it("places add and cancel actions in the education form header", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <EducationEditor profileId={1} />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<EducationEditor profileId={1} items={[]} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Add Education" }));
 
@@ -48,43 +39,39 @@ describe("EducationEditor", () => {
   });
 
   it("saves parsed education without dates as one batch", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <EducationEditor
-          profileId={1}
-          resumeReview={{
-            key: 9,
-            review: {
-              changes: [
-                {
-                  key: "example university|bs",
-                  kind: "add",
-                  currentId: null,
-                  value: { institution: "Example University", degree: "BS" },
-                  changedFields: [],
+    renderWithQueryClient(
+      <EducationEditor
+        profileId={1}
+        items={[]}
+        resumeReview={{
+          key: 9,
+          review: {
+            changes: [
+              {
+                key: "example university|bs",
+                kind: "add",
+                currentId: null,
+                value: { institution: "Example University", degree: "BS" },
+                changedFields: [],
+              },
+              {
+                key: "second university|ms",
+                kind: "add",
+                currentId: null,
+                value: {
+                  institution: "Second University",
+                  degree: "MS",
+                  field: "Systems",
                 },
-                {
-                  key: "second university|ms",
-                  kind: "add",
-                  currentId: null,
-                  value: {
-                    institution: "Second University",
-                    degree: "MS",
-                    field: "Systems",
-                  },
-                  changedFields: [],
-                },
-              ],
-              unchangedCount: 0,
-              duplicateCount: 0,
-              invalidCount: 0,
-            },
-          }}
-        />
-      </QueryClientProvider>
+                changedFields: [],
+              },
+            ],
+            unchangedCount: 0,
+            duplicateCount: 0,
+            invalidCount: 0,
+          },
+        }}
+      />
     );
 
     const saveButton = await screen.findByRole("button", { name: "Save Changes" });
@@ -110,27 +97,24 @@ describe("EducationEditor", () => {
   });
 
   it("edits another field on a no-date education without inventing a date", async () => {
-    getEducation.mockResolvedValueOnce([
-      {
-        id: 7,
-        profileId: 1,
-        institution: "Original University",
-        degree: "BS",
-        field: null,
-        startDate: "",
-        endDate: null,
-        gpa: null,
-        honors: null,
-      },
-    ]);
     updateEducation.mockResolvedValueOnce({ id: 7 });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-    const { container } = render(
-      <QueryClientProvider client={queryClient}>
-        <EducationEditor profileId={1} />
-      </QueryClientProvider>
+    const { container } = renderWithQueryClient(
+      <EducationEditor
+        profileId={1}
+        items={[
+          {
+            id: 7,
+            profileId: 1,
+            institution: "Original University",
+            degree: "BS",
+            field: null,
+            startDate: "",
+            endDate: null,
+            gpa: null,
+            honors: null,
+          },
+        ]}
+      />
     );
 
     await screen.findByText("Original University");
@@ -163,22 +147,32 @@ describe("EducationEditor", () => {
     }));
   });
 
-  it("shows a retryable load failure instead of converting it to empty education", async () => {
-    getEducation
-      .mockRejectedValueOnce(new Error("Education unavailable"))
-      .mockResolvedValueOnce([]);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <EducationEditor profileId={1} />
-      </QueryClientProvider>
+  it("prompts to save basic information when no profile exists yet", () => {
+    renderWithQueryClient(<EducationEditor profileId={null} items={[]} />);
+
+    expect(screen.getByText("Save your basic information first to add education.")).toBeTruthy();
+  });
+
+  it("renders aggregate items passed from the profile page", () => {
+    renderWithQueryClient(
+      <EducationEditor
+        profileId={1}
+        items={[
+          {
+            id: 10,
+            profileId: 1,
+            institution: "Aggregate University",
+            degree: "B.S.",
+            field: "Computer Science",
+            startDate: "2020-09",
+            endDate: "2024-06",
+            gpa: null,
+            honors: null,
+          },
+        ]}
+      />
     );
 
-    expect(await screen.findByText("Education unavailable")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("Education")).toBeTruthy();
-    expect(getEducation).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Aggregate University")).toBeTruthy();
   });
 });

@@ -1,9 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import { writeJsonFileAtomic } from "../../../packages/cli/src/files";
 import { serveLifecycle } from "../../../packages/cli/src/lifecycle-daemon";
 import { ensureSwitchyDirectories, getSwitchyPaths } from "../../../packages/cli/src/paths";
@@ -18,11 +18,10 @@ vi.mock("node:fs", async (original) => ({
   },
 }));
 vi.mock("../../../packages/cli/src/lifecycle-manager", () => ({ lifecycleTick: mocks.tick }));
-let root: string;
-afterEach(async () => { vi.unstubAllEnvs(); if (root) await rm(root, { recursive: true, force: true }); });
+const tempDirs = createTempDirectoryTracker("switchy-daemon-");
 
 it("keeps one manager owner and wakes an existing worker for preference changes", async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "switchy-daemon-"));
+  const root = await tempDirs.create();
   vi.stubEnv("SWITCHY_HOME", root);
   const paths = getSwitchyPaths();
   await ensureSwitchyDirectories(paths);
@@ -42,4 +41,23 @@ it("keeps one manager owner and wakes an existing worker for preference changes"
   } finally { finish(true); }
   expect(await serving).toBe(20);
   expect(mocks.tick).toHaveBeenCalledTimes(2);
+});
+
+it("reclaims a stale supervisor lock at login instead of exiting silently", async () => {
+  mocks.tick.mockReset();
+  const root = await tempDirs.create();
+  vi.stubEnv("SWITCHY_HOME", root);
+  const paths = getSwitchyPaths();
+  await ensureSwitchyDirectories(paths);
+  await writeJsonFileAtomic(paths.currentVersion, { schemaVersion: 1, version: "1.4.0-beta.3" });
+  const lockPath = lifecycleFiles(paths).supervisorLock;
+  await mkdir(lockPath, { recursive: true });
+  await writeFile(
+    path.join(lockPath, "owner-00000000-0000-0000-0000-000000000000.json"),
+    JSON.stringify({ pid: 2_147_483_647, token: "stale" })
+  );
+  mocks.tick.mockResolvedValueOnce(false);
+
+  expect(await serveLifecycle(true)).toBe(20);
+  expect(mocks.tick).toHaveBeenCalledWith(true);
 });

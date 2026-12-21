@@ -73,14 +73,24 @@ const SORT_OPTIONS: Array<{ value: JobFilters["sortBy"]; label: string }> = [
 ];
 
 
-function CompanyMultiSelect({
-  companies,
-  selectedIds,
+function OptionMultiSelect({
+  options,
+  selectedValues,
   onChange,
+  label,
+  icon: Icon,
+  searchPlaceholder,
+  emptyMessage,
+  dropdownWidthClass = "w-44",
 }: {
-  companies: { id: number; name: string }[];
-  selectedIds: string[];
-  onChange: (ids: string[]) => void;
+  options: { value: string; label: string }[];
+  selectedValues: string[];
+  onChange: (values: string[]) => void;
+  label: string;
+  icon?: React.ComponentType<{ className?: string }>;
+  searchPlaceholder?: string;
+  emptyMessage?: string;
+  dropdownWidthClass?: string;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -96,117 +106,9 @@ function CompanyMultiSelect({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const filteredCompanies = companies.filter((c) =>
-    c.name.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
-  const toggleCompany = (id: string) => {
-    if (selectedIds.includes(id)) {
-      onChange(selectedIds.filter((i) => i !== id));
-    } else {
-      onChange([...selectedIds, id]);
-    }
-  };
-
-  const selectedCount = selectedIds.length;
-
-  return (
-    <div className="relative" ref={dropdownRef}>
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className={`flex items-center gap-2 px-3 py-1 text-xs font-medium transition-colors ${selectedCount > 0
-            ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
-            : "bg-muted text-muted-foreground border border-border hover:bg-muted hover:text-foreground"
-          }`}
-      >
-        <Building2 className="h-3 w-3" />
-        {selectedCount > 0 ? `${selectedCount} Companies` : "Companies"}
-      </button>
-
-      {isOpen && (
-        <div className="absolute left-0 top-full z-50 mt-1 w-56 rounded-lg border border-border bg-card shadow-lg">
-          <div className="p-2">
-            <Input
-              placeholder="Search companies..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="h-8 text-xs"
-            />
-          </div>
-          <div className="max-h-48 overflow-auto px-1 pb-2">
-            {filteredCompanies.length === 0 ? (
-              <div className="px-3 py-2 text-xs text-muted-foreground">No companies found</div>
-            ) : (
-              filteredCompanies.map((company) => (
-                <button
-                  key={company.id}
-                  onClick={() => toggleCompany(company.id.toString())}
-                  className={`flex w-full items-center gap-2 rounded px-3 py-1.5 text-left text-xs transition-colors ${selectedIds.includes(company.id.toString())
-                      ? "bg-emerald-500/20 text-emerald-400"
-                      : "text-foreground/80 hover:bg-muted"
-                    }`}
-                >
-                  <div
-                    className={`h-3 w-3 rounded border ${selectedIds.includes(company.id.toString())
-                        ? "border-emerald-500 bg-emerald-500"
-                        : "border-border"
-                      }`}
-                  >
-                    {selectedIds.includes(company.id.toString()) && (
-                      <svg className="h-3 w-3 text-foreground" viewBox="0 0 12 12">
-                        <path
-                          fill="currentColor"
-                          d="M10.28 2.28a.75.75 0 0 1 0 1.06l-5.5 5.5a.75.75 0 0 1-1.06 0l-2.5-2.5a.75.75 0 1 1 1.06-1.06L4.25 7.19l4.97-4.97a.75.75 0 0 1 1.06 0z"
-                        />
-                      </svg>
-                    )}
-                  </div>
-                  {company.name}
-                </button>
-              ))
-            )}
-          </div>
-          {selectedCount > 0 && (
-            <div className="border-t border-border p-2">
-              <button
-                onClick={() => onChange([])}
-                className="w-full text-xs text-muted-foreground hover:text-foreground"
-              >
-                Clear selection
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function OptionMultiSelect({
-  options,
-  selectedValues,
-  onChange,
-  label,
-  icon: Icon,
-}: {
-  options: { value: string; label: string }[];
-  selectedValues: string[];
-  onChange: (values: string[]) => void;
-  label: string;
-  icon?: React.ComponentType<{ className?: string }>;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  const filteredOptions = searchPlaceholder
+    ? options.filter((opt) => opt.label.toLowerCase().includes(searchTerm.toLowerCase()))
+    : options;
 
   const toggleOption = (value: string) => {
     if (selectedValues.includes(value)) {
@@ -232,35 +134,51 @@ function OptionMultiSelect({
       </button>
 
       {isOpen && (
-        <div className="absolute left-0 top-full z-50 mt-1 w-44 rounded-lg border border-border bg-card shadow-lg">
-          <div className="max-h-48 overflow-auto px-1 py-2">
-            {options.map((opt) => (
-              <button
-                key={opt.value}
-                onClick={() => toggleOption(opt.value)}
-                className={`flex w-full items-center gap-2 rounded px-3 py-1.5 text-left text-xs transition-colors ${selectedValues.includes(opt.value)
-                    ? "bg-emerald-500/20 text-emerald-400"
-                    : "text-foreground/80 hover:bg-muted"
-                  }`}
-              >
-                <div
-                  className={`h-3 w-3 rounded border ${selectedValues.includes(opt.value)
-                      ? "border-emerald-500 bg-emerald-500"
-                      : "border-border"
+        <div
+          className={`absolute left-0 top-full z-50 mt-1 ${dropdownWidthClass} rounded-lg border border-border bg-card shadow-lg`}
+        >
+          {searchPlaceholder && (
+            <div className="p-2">
+              <Input
+                placeholder={searchPlaceholder}
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="h-8 text-xs"
+              />
+            </div>
+          )}
+          <div className={`max-h-48 overflow-auto px-1 ${searchPlaceholder ? "pb-2" : "py-2"}`}>
+            {filteredOptions.length === 0 && emptyMessage ? (
+              <div className="px-3 py-2 text-xs text-muted-foreground">{emptyMessage}</div>
+            ) : (
+              filteredOptions.map((opt) => (
+                <button
+                  key={opt.value}
+                  onClick={() => toggleOption(opt.value)}
+                  className={`flex w-full items-center gap-2 rounded px-3 py-1.5 text-left text-xs transition-colors ${selectedValues.includes(opt.value)
+                      ? "bg-emerald-500/20 text-emerald-400"
+                      : "text-foreground/80 hover:bg-muted"
                     }`}
                 >
-                  {selectedValues.includes(opt.value) && (
-                    <svg className="h-3 w-3 text-foreground" viewBox="0 0 12 12">
-                      <path
-                        fill="currentColor"
-                        d="M10.28 2.28a.75.75 0 0 1 0 1.06l-5.5 5.5a.75.75 0 0 1-1.06 0l-2.5-2.5a.75.75 0 1 1 1.06-1.06L4.25 7.19l4.97-4.97a.75.75 0 0 1 1.06 0z"
-                      />
-                    </svg>
-                  )}
-                </div>
-                {opt.label}
-              </button>
-            ))}
+                  <div
+                    className={`h-3 w-3 rounded border ${selectedValues.includes(opt.value)
+                        ? "border-emerald-500 bg-emerald-500"
+                        : "border-border"
+                      }`}
+                  >
+                    {selectedValues.includes(opt.value) && (
+                      <svg className="h-3 w-3 text-foreground" viewBox="0 0 12 12">
+                        <path
+                          fill="currentColor"
+                          d="M10.28 2.28a.75.75 0 0 1 0 1.06l-5.5 5.5a.75.75 0 0 1-1.06 0l-2.5-2.5a.75.75 0 1 1 1.06-1.06L4.25 7.19l4.97-4.97a.75.75 0 0 1 1.06 0z"
+                        />
+                      </svg>
+                    )}
+                  </div>
+                  {opt.label}
+                </button>
+              ))
+            )}
           </div>
           {selectedCount > 0 && (
             <div className="border-t border-border p-2">
@@ -287,6 +205,10 @@ export function JobFilters({
 }: JobFiltersProps) {
   // Ensure companyIds is always an array
   const companyIds = useMemo(() => filters.companyIds || [], [filters.companyIds]);
+  const companyOptions = useMemo(
+    () => companies.map((company) => ({ value: company.id.toString(), label: company.name })),
+    [companies]
+  );
 
   // Calculate active filter chips
   const activeFilters = useMemo(() => {
@@ -448,10 +370,15 @@ export function JobFilters({
         <div className="h-5 w-px bg-muted" />
 
         {/* Company Multi-Select */}
-        <CompanyMultiSelect
-          companies={companies}
-          selectedIds={companyIds}
+        <OptionMultiSelect
+          options={companyOptions}
+          selectedValues={companyIds}
           onChange={(ids) => onFiltersChange({ ...filters, companyIds: ids })}
+          label="Companies"
+          icon={Building2}
+          searchPlaceholder="Search companies..."
+          emptyMessage="No companies found"
+          dropdownWidthClass="w-56"
         />
 
         {/* Divider */}

@@ -22,6 +22,7 @@ import type {
   ScraperResult,
 } from "../core/types";
 import { selectListingsForHydration } from "./shared/listing-selection";
+import { parseSourceDate } from "./shared/source-fields";
 
 const ORGANIZATION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -146,8 +147,8 @@ export class TurboHireScraper extends AbstractApiScraper<TurboHireConfig> {
       }
 
       if (!response.ok) {
-        return this.failureForHttpStatus(
-          response.status,
+        return this.failureForResponse(
+          response,
           `Failed to fetch TurboHire jobs: HTTP ${response.status}`
         );
       }
@@ -247,7 +248,8 @@ export class TurboHireScraper extends AbstractApiScraper<TurboHireConfig> {
       throw new HttpError(
         response.status,
         `Failed to fetch TurboHire guest token: HTTP ${response.status}`,
-        `${this.config.baseUrl}/token/noauth`
+        `${this.config.baseUrl}/token/noauth`,
+        response.headers
       );
     }
     return parseExternalPayload(
@@ -288,7 +290,6 @@ export class TurboHireScraper extends AbstractApiScraper<TurboHireConfig> {
     const processedDescription = description
       ? processDescription(description, containsHtml(description) ? "html" : "plain")
       : { text: null, format: "plain" as const };
-    const postedDate = this.parseDate(job.PublishedDate ?? job.UpdatedDate);
 
     return {
       externalId: this.generateExternalId(
@@ -304,7 +305,7 @@ export class TurboHireScraper extends AbstractApiScraper<TurboHireConfig> {
       description: processedDescription.text ?? undefined,
       descriptionFormat: processedDescription.format,
       employmentType: parseEmploymentType(this.stringifyValue(job.Type)),
-      postedDate: postedDate ?? undefined,
+      postedDate: parseSourceDate(job.PublishedDate ?? job.UpdatedDate),
     };
   }
 
@@ -322,11 +323,5 @@ export class TurboHireScraper extends AbstractApiScraper<TurboHireConfig> {
       }
     }
     return "";
-  }
-
-  private parseDate(value: string | null | undefined): Date | null {
-    if (!value) return null;
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
 }

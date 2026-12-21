@@ -7,7 +7,6 @@ import {
   jobs,
   matchResults,
   matchSessions,
-  scrapeMatchOutbox,
   scrapeQueueItems,
   scrapeSessions,
   scrapingLogs,
@@ -59,18 +58,6 @@ describe("LocalDataMaintenanceService", () => {
     });
     database.insert(matchSessions).values([targetWork.session, siblingWork.session]).run();
     database.insert(aiWorkItems).values([targetWork.workItem, siblingWork.workItem]).run();
-    const [targetLog, siblingLog] = database.insert(scrapingLogs).values([
-      { companyId: company.id, status: "success", matcherStatus: "pending" },
-      { companyId: company.id, status: "success", matcherStatus: "pending" },
-    ]).returning({ id: scrapingLogs.id }).all();
-    database.insert(matchSessions).values([
-      { id: "target-legacy-match", triggerSource: "auto_match", companyId: company.id, status: "queued", jobsTotal: 1 },
-      { id: "sibling-legacy-match", triggerSource: "auto_match", companyId: company.id, status: "queued", jobsTotal: 1 },
-    ]).run();
-    database.insert(scrapeMatchOutbox).values([
-      { id: "target-legacy-match", scrapingLogId: targetLog.id, companyId: company.id, jobIdsJson: JSON.stringify([target.id]), status: "pending" },
-      { id: "sibling-legacy-match", scrapingLogId: siblingLog.id, companyId: company.id, jobIdsJson: JSON.stringify([retained.id]), status: "pending" },
-    ]).run();
     const gate = new InProcessLocalDataOperationGate();
     const cancelScrapes = vi.spyOn(gate, "cancelScrapes");
     const cancelMatches = vi.spyOn(gate, "cancelMatches");
@@ -82,12 +69,10 @@ describe("LocalDataMaintenanceService", () => {
     expect(cancelMatches).toHaveBeenCalledWith({ jobIds: [target.id] });
     expect(runMaintenance).toHaveBeenCalledTimes(1);
     expect(database.select({ id: jobs.id }).from(jobs).all()).toEqual([{ id: retained.id }]);
-    expect(database.select({ id: matchSessions.id }).from(matchSessions).all().map(({ id }) => id).sort())
-      .toEqual(["sibling-job-match", "sibling-legacy-match"]);
-    expect(database.select({ id: aiWorkItems.id }).from(aiWorkItems).all().map(({ id }) => id).sort())
-      .toEqual(["sibling-job-match", "sibling-legacy-match"]);
-    expect(database.select({ id: scrapeMatchOutbox.id, status: scrapeMatchOutbox.status }).from(scrapeMatchOutbox).all())
-      .toEqual([{ id: "sibling-legacy-match", status: "migrated" }]);
+    expect(database.select({ id: matchSessions.id }).from(matchSessions).all().map(({ id }) => id))
+      .toEqual(["sibling-job-match"]);
+    expect(database.select({ id: aiWorkItems.id }).from(aiWorkItems).all().map(({ id }) => id))
+      .toEqual(["sibling-job-match"]);
   });
 
   it("cancels an in-flight scrape before deleting its jobs", async () => {
@@ -219,14 +204,16 @@ describe("LocalDataMaintenanceService", () => {
       })
       .returning({ id: scrapingLogs.id })
       .get();
+    const durableWork = createAIWorkRecords({
+      id: "durable-match",
+      jobIds: [targetJob.id],
+      triggerSource: "auto_match",
+      companyId: target.id,
+      scrapingLogId: log.id,
+      now: new Date(),
+    });
     database.insert(matchSessions).values([
-      {
-        id: "durable-match",
-        triggerSource: "auto_match",
-        companyId: target.id,
-        status: "in_progress",
-        jobsTotal: 1,
-      },
+      { ...durableWork.session, status: "in_progress" },
       {
         id: "manual-match",
         triggerSource: "manual",
@@ -235,11 +222,8 @@ describe("LocalDataMaintenanceService", () => {
         jobsTotal: 1,
       },
     ]).run();
-    database.insert(scrapeMatchOutbox).values({
-      id: "durable-match",
-      scrapingLogId: log.id,
-      companyId: target.id,
-      jobIdsJson: JSON.stringify([targetJob.id]),
+    database.insert(aiWorkItems).values({
+      ...durableWork.workItem,
       status: "running",
       workerId: "match-worker",
       leaseExpiresAt: new Date(Date.now() + 60_000),
@@ -323,11 +307,13 @@ describe("LocalDataMaintenanceService", () => {
       status: "in_progress",
       jobsTotal: 3,
     }).run();
-    database.insert(scrapeMatchOutbox).values({
+    database.insert(aiWorkItems).values({
       id: "match-child",
+      workType: "match_jobs",
+      matchSessionId: "match-child",
       scrapingLogId: log.id,
       companyId: company.id,
-      jobIdsJson: "[]",
+      payloadJson: JSON.stringify({ jobIds: [], triggerSource: "auto_match" }),
       status: "running",
       workerId: "worker",
       leaseExpiresAt: new Date(Date.now() + 60_000),
@@ -339,7 +325,7 @@ describe("LocalDataMaintenanceService", () => {
 
     expect(deleted).toBe(1);
     expect(database.select().from(matchSessions).all()).toHaveLength(0);
-    expect(database.select().from(scrapeMatchOutbox).all()).toHaveLength(0);
+    expect(database.select().from(aiWorkItems).all()).toHaveLength(0);
     expect(database.select().from(scrapeSessions).get()).toMatchObject({
       id: "scrape-parent",
       status: "completed",
@@ -369,12 +355,12 @@ describe("LocalDataMaintenanceService", () => {
       jobId: matchedJob.id,
       candidateFingerprint: "a".repeat(64),
       jobFingerprint: "b".repeat(64),
-      scoringPolicyVersion: "legacy-import-v1",
+      scoringPolicyVersion: "ai-match-v1",
       score: 94,
-      breakdownJson: '{"legacy":94}',
-      evidenceJson: '{"reasons":["fit"],"matchedSkills":["typescript"],"missingSkills":[],"recommendations":["apply"],"componentEvidence":{}}',
+      breakdownJson: '{"skillsAndTechnologies":94}',
+      evidenceJson: '{"summary":"fit","reasoning":[],"matchedSkills":["typescript"]}',
       confidence: 0,
-      source: "legacy",
+      source: "ai",
       isStale: true,
     }).run();
     database.insert(scrapeSessions).values({
@@ -408,11 +394,13 @@ describe("LocalDataMaintenanceService", () => {
         status: "completed",
       },
     ]).run();
-    database.insert(scrapeMatchOutbox).values({
+    database.insert(aiWorkItems).values({
       id: "outbox-session",
+      workType: "match_jobs",
+      matchSessionId: "outbox-session",
       scrapingLogId: log.id,
       companyId: company.id,
-      jobIdsJson: "[]",
+      payloadJson: JSON.stringify({ jobIds: [], triggerSource: "auto_match" }),
       status: "completed",
     }).run();
 
@@ -448,7 +436,7 @@ describe("LocalDataMaintenanceService", () => {
 
     expect(jobsCleared).toBe(1);
     expect(database.select().from(matchSessions).all()).toHaveLength(0);
-    expect(database.select().from(scrapeMatchOutbox).all()).toHaveLength(0);
+    expect(database.select().from(aiWorkItems).all()).toHaveLength(0);
     expect(database.select().from(matchResults).all()).toHaveLength(0);
     expect(database.select().from(jobs).get()).toMatchObject({ id: matchedJob.id, updatedAt: contentUpdatedAt });
     expect(database.select().from(scrapingLogs).get()).toMatchObject({

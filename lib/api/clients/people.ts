@@ -2,9 +2,6 @@ import { z } from "zod";
 
 import {
   manualPersonBodySchema,
-  peopleImportSessionDetailQuerySchema,
-  peopleDuplicatesQuerySchema,
-  companyAliasesQuerySchema,
   apolloMappingSchema,
   peopleImportModeSchema,
   peopleImportSessionsQuerySchema,
@@ -75,9 +72,6 @@ function peopleImportFormInput(formData: FormData) {
 }
 
 const personPath = (id: number) => serializePathParam(personIdParamsSchema, { id });
-export type PeopleImportSessionDetailQueryInput = Partial<z.output<typeof peopleImportSessionDetailQuerySchema>>;
-export type PeopleDuplicatesQueryInput = Partial<z.output<typeof peopleDuplicatesQuerySchema>>;
-export type CompanyAliasesQueryInput = Partial<z.output<typeof companyAliasesQuerySchema>>;
 export type PeopleQueryInput = Partial<z.output<typeof peopleListQuerySchema>>;
 export type PeopleImportSessionsQueryInput = Partial<z.output<typeof peopleImportSessionsQuerySchema>>;
 export type UnmatchedCompaniesQueryInput = Partial<z.output<typeof unmatchedCompaniesQuerySchema>>;

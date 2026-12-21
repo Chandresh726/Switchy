@@ -3,6 +3,10 @@ import type { ScrapeOptions } from "@/lib/scraper/types/config";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+function hasJobDescription(job: ExistingJob): boolean {
+  return job.hasDescription ?? Boolean(job.description?.trim());
+}
+
 /** Identify freshness here; spend the budget after discovering current listings. */
 export function selectFreshJobIdentities(
   jobs: ExistingJob[],
@@ -10,12 +14,12 @@ export function selectFreshJobIdentities(
   intervalMs = DAY_MS,
   refreshBudget = 5
 ): { existingExternalIds: Set<string>; existingJobUrls: Set<string>; detailRefresh: NonNullable<ScrapeOptions["detailRefresh"]> } {
-  const fresh = jobs.filter((job) => job.description?.trim() && job.descriptionQuality === "full" &&
+  const fresh = jobs.filter((job) => hasJobDescription(job) && job.descriptionQuality === "full" &&
     job.detailsFetchedAt && now.getTime() >= job.detailsFetchedAt.getTime() &&
     now.getTime() - job.detailsFetchedAt.getTime() < staggeredRefreshInterval(job.externalId ?? job.url, intervalMs));
   const fetchedAtByIdentity = new Map<string, number>();
   for (const job of jobs) {
-    if (!job.description?.trim() || job.descriptionQuality === "teaser") continue;
+    if (!hasJobDescription(job) || job.descriptionQuality === "teaser") continue;
     const fetchedAt = job.detailsFetchedAt?.getTime() ?? 0;
     if (job.externalId) fetchedAtByIdentity.set(job.externalId, fetchedAt);
     fetchedAtByIdentity.set(job.url, fetchedAt);

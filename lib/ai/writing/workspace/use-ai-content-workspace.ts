@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import type { AIContentType } from "@/lib/ai/contracts";
@@ -19,6 +20,7 @@ import {
   selectAdjacentVariantIndex,
   selectInitialVariantIndex,
 } from "@/lib/ai/writing/workspace/variants";
+import { cacheOwnership } from "@/lib/query-keys";
 
 interface UseAIContentWorkspaceOptions {
   contentType: AIContentType;
@@ -56,9 +58,14 @@ export function useAIContentWorkspace({
   jobId,
   requestedVariantId = 0,
 }: UseAIContentWorkspaceOptions): UseAIContentWorkspaceResult {
+  const queryClient = useQueryClient();
+  const workspaceKey = `${jobId}:${contentType}`;
   const bootstrapInFlightRef = useRef(false);
   const generateInFlightRef = useRef(false);
   const generationAbortRef = useRef<AbortController | null>(null);
+  const initializedKeyRef = useRef<string | null>(null);
+  const workspaceSessionRef = useRef(0);
+  const [activeWorkspaceKey, setActiveWorkspaceKey] = useState(workspaceKey);
   const [content, setContent] = useState<GeneratedContent | null>(null);
   const [currentVariantIndex, setCurrentVariantIndex] = useState(0);
   const [editedContent, setEditedContent] = useState("");
@@ -72,7 +79,21 @@ export function useAIContentWorkspace({
   const [isSaving, setIsSaving] = useState(false);
   const [isReady, setIsReady] = useState(false);
 
-  const hasInitialized = useRef(false);
+  if (activeWorkspaceKey !== workspaceKey) {
+    setActiveWorkspaceKey(workspaceKey);
+    setContent(null);
+    setCurrentVariantIndex(0);
+    setEditedContent("");
+    setOriginalContent("");
+    setModificationPrompt("");
+    setStreamingContent(null);
+    setIsContentLoading(false);
+    setIsDiscarding(false);
+    setIsSending(false);
+    setIsSaving(false);
+    setIsReady(false);
+  }
+
   const hasChanges =
     canonicalizeMarkdown(editedContent || "") !== canonicalizeMarkdown(originalContent || "");
 
@@ -103,6 +124,7 @@ export function useAIContentWorkspace({
     async (userPrompt?: string) => {
       if (!enabled) return;
       if (generateInFlightRef.current) return;
+      const session = workspaceSessionRef.current;
       generateInFlightRef.current = true;
       setIsContentLoading(true);
       const abortController = new AbortController();
@@ -121,41 +143,55 @@ export function useAIContentWorkspace({
 
         let accumulated = "";
         const data = await consumeAIContentStream(res, (delta) => {
+          if (workspaceSessionRef.current !== session) return;
           accumulated += delta;
           setStreamingContent(accumulated);
         });
+        void cacheOwnership.aiContentMutation(queryClient, { affectsUsage: true });
+        if (workspaceSessionRef.current !== session) return;
         const nextContent = data.content;
 
         setContent(nextContent);
-        hasInitialized.current = true;
+        initializedKeyRef.current = workspaceKey;
         setIsReady(true);
         selectVariantByIndex(nextContent.history.length - 1, nextContent);
       } catch (error) {
-        if (abortController.signal.aborted) return;
+        if (abortController.signal.aborted || workspaceSessionRef.current !== session) return;
         console.error("Generation error:", error);
         toast.error(getApiErrorMessage(error, "Failed to generate content"));
       } finally {
-        setIsContentLoading(false);
-        setStreamingContent(null);
+        if (workspaceSessionRef.current === session) {
+          setIsContentLoading(false);
+          setStreamingContent(null);
+          generateInFlightRef.current = false;
+        }
         if (generationAbortRef.current === abortController) generationAbortRef.current = null;
-        generateInFlightRef.current = false;
       }
     },
-    [content, contentType, currentVariantIndex, enabled, jobId, selectVariantByIndex]
+    [content, contentType, currentVariantIndex, enabled, jobId, queryClient, selectVariantByIndex, workspaceKey]
   );
 
-  useEffect(() => () => {
-    generationAbortRef.current?.abort();
-  }, []);
+  useEffect(() => {
+    initializedKeyRef.current = null;
+    return () => {
+      workspaceSessionRef.current += 1;
+      generationAbortRef.current?.abort();
+      generationAbortRef.current = null;
+      bootstrapInFlightRef.current = false;
+      generateInFlightRef.current = false;
+    };
+  }, [workspaceKey]);
 
   const checkExistingContent = useCallback(async () => {
     if (!enabled) return;
     if (bootstrapInFlightRef.current) return;
+    const session = workspaceSessionRef.current;
     bootstrapInFlightRef.current = true;
     setIsContentLoading(true);
 
     try {
       const data = await getAIContent(jobId, contentType);
+      if (workspaceSessionRef.current !== session) return;
 
       if (data.exists && data.content) {
         const nextContent = data.content;
@@ -173,18 +209,21 @@ export function useAIContentWorkspace({
             console.error("Failed to record selected variant:", error);
           });
         }
-        hasInitialized.current = true;
+        initializedKeyRef.current = workspaceKey;
         setIsReady(true);
         return;
       }
 
       await generateContent();
     } catch (error) {
+      if (workspaceSessionRef.current !== session) return;
       console.error("Failed to load existing AI content:", error);
       toast.error(getApiErrorMessage(error, "Failed to load saved content"));
     } finally {
-      setIsContentLoading(false);
-      bootstrapInFlightRef.current = false;
+      if (workspaceSessionRef.current === session) {
+        setIsContentLoading(false);
+        bootstrapInFlightRef.current = false;
+      }
     }
   }, [
     contentType,
@@ -194,15 +233,17 @@ export function useAIContentWorkspace({
     recordVariantSignal,
     requestedVariantId,
     selectVariantByIndex,
+    workspaceKey,
   ]);
 
   useEffect(() => {
-    if (!enabled || !Number.isFinite(jobId) || hasInitialized.current) return;
+    if (!enabled || !Number.isFinite(jobId) || initializedKeyRef.current === workspaceKey) return;
     void checkExistingContent();
-  }, [checkExistingContent, enabled, jobId]);
+  }, [checkExistingContent, enabled, jobId, workspaceKey]);
 
   const saveEdit = useCallback(async () => {
     if (!content || !editedContent.trim()) return;
+    const session = workspaceSessionRef.current;
 
     setIsSaving(true);
     try {
@@ -211,17 +252,22 @@ export function useAIContentWorkspace({
           userPrompt: "Manual edit",
           parentVariantId: content.history[currentVariantIndex]?.id ?? null,
       });
+      void cacheOwnership.aiContentMutation(queryClient);
+      if (workspaceSessionRef.current !== session) return;
       const nextContent = data.content;
       setContent(nextContent);
       selectVariantByIndex(nextContent.history.length - 1, nextContent);
       toast.success("Saved as new variant");
     } catch (error) {
+      if (workspaceSessionRef.current !== session) return;
       console.error("Save error:", error);
       toast.error(getApiErrorMessage(error, "Failed to save variant"));
     } finally {
-      setIsSaving(false);
+      if (workspaceSessionRef.current === session) {
+        setIsSaving(false);
+      }
     }
-  }, [content, currentVariantIndex, editedContent, selectVariantByIndex]);
+  }, [content, currentVariantIndex, editedContent, queryClient, selectVariantByIndex]);
 
   const sendModification = useCallback(async () => {
     if (!modificationPrompt.trim()) return;
@@ -229,6 +275,7 @@ export function useAIContentWorkspace({
       toast.error("Save or cancel your manual edits before asking AI for changes");
       return;
     }
+    const session = workspaceSessionRef.current;
     const prompt = modificationPrompt.trim();
 
     setModificationPrompt("");
@@ -236,7 +283,9 @@ export function useAIContentWorkspace({
     try {
       await generateContent(prompt);
     } finally {
-      setIsSending(false);
+      if (workspaceSessionRef.current === session) {
+        setIsSending(false);
+      }
     }
   }, [generateContent, hasChanges, modificationPrompt]);
 
@@ -287,9 +336,12 @@ export function useAIContentWorkspace({
       toast.error("Save or cancel your manual edits before discarding a variant");
       return;
     }
+    const session = workspaceSessionRef.current;
     setIsDiscarding(true);
     try {
       await recordVariantSignal(variantId, "discarded", "discard");
+      void cacheOwnership.aiContentMutation(queryClient);
+      if (workspaceSessionRef.current !== session) return;
       const discardedAt = new Date().toISOString();
       const nextContent = {
         ...content,
@@ -306,16 +358,21 @@ export function useAIContentWorkspace({
       selectVariantByIndex(nextIndex, nextContent);
       const nextVariantId = nextContent.history[nextIndex]?.id;
       if (nextVariantId) {
-        await recordVariantSignal(nextVariantId, "selected", "navigation");
+        void recordVariantSignal(nextVariantId, "selected", "navigation").catch((error) => {
+          console.error("Failed to record selected variant:", error);
+        });
       }
       toast.success("Variant marked as discarded");
     } catch (error) {
+      if (workspaceSessionRef.current !== session) return;
       console.error("Failed to discard writing variant:", error);
       toast.error(getApiErrorMessage(error, "Failed to discard variant"));
     } finally {
-      setIsDiscarding(false);
+      if (workspaceSessionRef.current === session) {
+        setIsDiscarding(false);
+      }
     }
-  }, [content, currentVariantIndex, hasChanges, recordVariantSignal, selectVariantByIndex]);
+  }, [content, currentVariantIndex, hasChanges, queryClient, recordVariantSignal, selectVariantByIndex]);
 
   const currentVariantPrompt = content?.history[currentVariantIndex]?.userPrompt || null;
 

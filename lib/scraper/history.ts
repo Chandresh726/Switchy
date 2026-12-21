@@ -373,25 +373,13 @@ export class DrizzleScrapeHistoryStore implements ScrapeHistoryStore {
 
   /**
    * Resolves the match session that each scraping log handed its jobs to, so the
-   * UI can deep-link into that match session. Reads the current durable work
-   * table first and falls back to the legacy outbox for pre-migration rows.
+   * UI can deep-link into that match session.
    */
   private getMatchSessionIdsByLog(logIds: number[]): Map<number, string> {
     const byLogId = new Map<number, string>();
     if (logIds.length === 0) return byLogId;
 
     for (const batch of chunkSqliteParameters(logIds, HISTORY_LOOKUP_BATCH_SIZE)) {
-      for (const row of this.database
-        .select({
-          logId: scrapeMatchOutbox.scrapingLogId,
-          matchSessionId: scrapeMatchOutbox.id,
-        })
-        .from(scrapeMatchOutbox)
-        .where(inArray(scrapeMatchOutbox.scrapingLogId, batch))
-        .all()) {
-        byLogId.set(row.logId, row.matchSessionId);
-      }
-
       for (const row of this.database
         .select({
           logId: aiWorkItems.scrapingLogId,
@@ -421,12 +409,6 @@ export class DrizzleScrapeHistoryStore implements ScrapeHistoryStore {
       .limit(limit)
       .offset(offset)
       .all();
-    const total = Number(
-      this.database
-        .select({ count: sql<number>`count(*)` })
-        .from(scrapeSessions)
-        .get()?.count ?? 0
-    );
     const stats = this.database
       .select({
         totalSessions: sql<number>`count(*)`,
@@ -441,6 +423,7 @@ export class DrizzleScrapeHistoryStore implements ScrapeHistoryStore {
       })
       .from(scrapeSessions)
       .get();
+    const total = Number(stats?.totalSessions ?? 0);
 
     const outcomesBySession = this.getProgressKeysBySession(sessions.map((session) => session.id));
     return {
@@ -501,6 +484,93 @@ export function getScrapeHistoryStore(): ScrapeHistoryStore {
 
 const HISTORY_DELETE_BATCH_SIZE = 200;
 
+type HistoryTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function findActiveSessionIds(tx: HistoryTransaction, candidateBatch: string[]): Set<string> {
+  const active = new Set<string>(
+    tx
+      .selectDistinct({ sessionId: scrapeQueueItems.sessionId })
+      .from(scrapeQueueItems)
+      .where(
+        and(
+          inArray(scrapeQueueItems.sessionId, candidateBatch),
+          inArray(scrapeQueueItems.status, ["queued", "running"])
+        )
+      )
+      .all()
+      .map((item) => item.sessionId)
+  );
+  for (const row of tx
+    .selectDistinct({ sessionId: scrapingLogs.sessionId })
+    .from(aiWorkItems)
+    .innerJoin(scrapingLogs, eq(scrapingLogs.id, aiWorkItems.scrapingLogId))
+    .where(
+      and(
+        inArray(scrapingLogs.sessionId, candidateBatch),
+        inArray(aiWorkItems.status, ["queued", "running"])
+      )
+    )
+    .all()) {
+    if (row.sessionId) active.add(row.sessionId);
+  }
+  return active;
+}
+
+function deleteInactiveScrapeSessions(
+  tx: HistoryTransaction,
+  candidateSessionIds: string[],
+  singleSessionId?: string
+): DeleteScrapeHistoryResult {
+  let deletedCount = 0;
+  for (const candidateBatch of chunkSqliteParameters(
+    candidateSessionIds,
+    HISTORY_DELETE_BATCH_SIZE
+  )) {
+    const activeSessionIds = findActiveSessionIds(tx, candidateBatch);
+    if (singleSessionId && activeSessionIds.has(singleSessionId)) {
+      return { active: true, deleted: 0 };
+    }
+    const sessionIds = candidateBatch.filter(
+      (candidateId) => !activeSessionIds.has(candidateId)
+    );
+    if (sessionIds.length === 0) continue;
+
+    const matchSessionIds = Array.from(new Set([
+      // Legacy pre-upgrade outbox rows keep RESTRICT references to scraping_logs
+      // until their match session (cascade target) is removed.
+      ...tx
+        .select({ id: scrapeMatchOutbox.id })
+        .from(scrapeMatchOutbox)
+        .innerJoin(scrapingLogs, eq(scrapeMatchOutbox.scrapingLogId, scrapingLogs.id))
+        .where(inArray(scrapingLogs.sessionId, sessionIds))
+        .all()
+        .map((row) => row.id),
+      ...tx
+        .select({ id: aiWorkItems.matchSessionId })
+        .from(aiWorkItems)
+        .innerJoin(scrapingLogs, eq(aiWorkItems.scrapingLogId, scrapingLogs.id))
+        .where(inArray(scrapingLogs.sessionId, sessionIds))
+        .all()
+        .flatMap((row) => (row.id ? [row.id] : [])),
+    ]));
+    for (const matchBatch of chunkSqliteParameters(
+      matchSessionIds,
+      HISTORY_DELETE_BATCH_SIZE
+    )) {
+      tx.delete(matchSessions)
+        .where(inArray(matchSessions.id, matchBatch))
+        .run();
+    }
+
+    deletedCount += tx
+      .delete(scrapeSessions)
+      .where(inArray(scrapeSessions.id, sessionIds))
+      .returning({ id: scrapeSessions.id })
+      .all().length;
+  }
+  return { active: false, deleted: deletedCount };
+}
+
 export function deleteScrapeHistory(
   sessionId?: string,
   database: typeof db = db
@@ -524,61 +594,7 @@ export function deleteScrapeHistory(
     if (candidateSessionIds.length === 0) {
       return { active: false, deleted: 0 };
     }
-    let deletedCount = 0;
-    for (const candidateBatch of chunkSqliteParameters(
-      candidateSessionIds,
-      HISTORY_DELETE_BATCH_SIZE
-    )) {
-      const leasedSessionIds = new Set(
-        tx
-          .selectDistinct({ sessionId: scrapeQueueItems.sessionId })
-          .from(scrapeQueueItems)
-          .where(
-            and(
-              inArray(scrapeQueueItems.sessionId, candidateBatch),
-              inArray(scrapeQueueItems.status, ["queued", "running"])
-            )
-          )
-          .all()
-          .map((item) => item.sessionId)
-      );
-      if (sessionId && leasedSessionIds.has(sessionId)) {
-        return { active: true, deleted: 0 };
-      }
-      const sessionIds = candidateBatch.filter(
-        (candidateId) => !leasedSessionIds.has(candidateId)
-      );
-      if (sessionIds.length === 0) continue;
-
-      const matchSessionIds = Array.from(new Set([...tx
-        .select({ id: scrapeMatchOutbox.id })
-        .from(scrapeMatchOutbox)
-        .innerJoin(scrapingLogs, eq(scrapeMatchOutbox.scrapingLogId, scrapingLogs.id))
-        .where(inArray(scrapingLogs.sessionId, sessionIds))
-        .all()
-        .map((row) => row.id), ...tx
-        .select({ id: aiWorkItems.matchSessionId })
-        .from(aiWorkItems)
-        .innerJoin(scrapingLogs, eq(aiWorkItems.scrapingLogId, scrapingLogs.id))
-        .where(inArray(scrapingLogs.sessionId, sessionIds))
-        .all()
-        .flatMap((row) => row.id ? [row.id] : [])]));
-      for (const matchBatch of chunkSqliteParameters(
-        matchSessionIds,
-        HISTORY_DELETE_BATCH_SIZE
-      )) {
-        tx.delete(matchSessions)
-          .where(inArray(matchSessions.id, matchBatch))
-          .run();
-      }
-
-      deletedCount += tx
-        .delete(scrapeSessions)
-        .where(inArray(scrapeSessions.id, sessionIds))
-        .returning({ id: scrapeSessions.id })
-        .all().length;
-    }
-    return { active: false, deleted: deletedCount };
+    return deleteInactiveScrapeSessions(tx, candidateSessionIds, sessionId);
   }, { behavior: "immediate" });
 }
 
@@ -608,83 +624,7 @@ export function pruneScrapeHistory(
       .all()
       .map((session) => session.id);
     if (candidateSessionIds.length === 0) return 0;
-
-    let deletedCount = 0;
-    for (const candidateBatch of chunkSqliteParameters(
-      candidateSessionIds,
-      HISTORY_DELETE_BATCH_SIZE
-    )) {
-      const leasedSessionIds = new Set(
-        tx
-          .selectDistinct({ sessionId: scrapeQueueItems.sessionId })
-          .from(scrapeQueueItems)
-          .where(
-            and(
-              inArray(scrapeQueueItems.sessionId, candidateBatch),
-              inArray(scrapeQueueItems.status, ["queued", "running"])
-            )
-          )
-          .all()
-          .map((item) => item.sessionId)
-      );
-      const matchingSessionIds = new Set(
-        [...tx
-          .selectDistinct({ sessionId: scrapingLogs.sessionId })
-          .from(scrapeMatchOutbox)
-          .innerJoin(scrapingLogs, eq(scrapingLogs.id, scrapeMatchOutbox.scrapingLogId))
-          .where(
-            and(
-              inArray(scrapingLogs.sessionId, candidateBatch),
-              inArray(scrapeMatchOutbox.status, ["pending", "running"])
-            )
-          )
-          .all()
-          .flatMap((item) => (item.sessionId ? [item.sessionId] : [])), ...tx
-          .selectDistinct({ sessionId: scrapingLogs.sessionId })
-          .from(aiWorkItems)
-          .innerJoin(scrapingLogs, eq(scrapingLogs.id, aiWorkItems.scrapingLogId))
-          .where(and(
-            inArray(scrapingLogs.sessionId, candidateBatch),
-            inArray(aiWorkItems.status, ["queued", "running"])
-          ))
-          .all()
-          .flatMap((item) => (item.sessionId ? [item.sessionId] : []))]
-      );
-      const sessionIds = candidateBatch.filter(
-        (sessionId) =>
-          !leasedSessionIds.has(sessionId) && !matchingSessionIds.has(sessionId)
-      );
-      if (sessionIds.length === 0) continue;
-
-      const matchSessionIds = Array.from(new Set([...tx
-        .select({ id: scrapeMatchOutbox.id })
-        .from(scrapeMatchOutbox)
-        .innerJoin(scrapingLogs, eq(scrapeMatchOutbox.scrapingLogId, scrapingLogs.id))
-        .where(inArray(scrapingLogs.sessionId, sessionIds))
-        .all()
-        .map((row) => row.id), ...tx
-        .select({ id: aiWorkItems.matchSessionId })
-        .from(aiWorkItems)
-        .innerJoin(scrapingLogs, eq(aiWorkItems.scrapingLogId, scrapingLogs.id))
-        .where(inArray(scrapingLogs.sessionId, sessionIds))
-        .all()
-        .flatMap((row) => row.id ? [row.id] : [])]));
-      for (const matchBatch of chunkSqliteParameters(
-        matchSessionIds,
-        HISTORY_DELETE_BATCH_SIZE
-      )) {
-        tx.delete(matchSessions)
-          .where(inArray(matchSessions.id, matchBatch))
-          .run();
-      }
-
-      deletedCount += tx
-        .delete(scrapeSessions)
-        .where(inArray(scrapeSessions.id, sessionIds))
-        .returning({ id: scrapeSessions.id })
-        .all().length;
-    }
-    return deletedCount;
+    return deleteInactiveScrapeSessions(tx, candidateSessionIds).deleted;
   }, { behavior: "immediate" });
 
   return { deleted, cutoff };

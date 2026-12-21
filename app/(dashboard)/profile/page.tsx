@@ -177,6 +177,7 @@ export default function ProfilePage() {
       {profileQuery.isError ? null : (
         <EducationEditor
           profileId={profileQuery.data?.id || null}
+          items={profileQuery.data?.education ?? []}
           resumeReview={
             pendingResumeReview &&
             resumeReview &&
@@ -194,6 +195,7 @@ export default function ProfilePage() {
       {profileQuery.isError ? null : (
         <ExperienceList
           profileId={profileQuery.data?.id || null}
+          items={profileQuery.data?.experience ?? []}
           resumeReview={
             pendingResumeReview &&
             resumeReview &&
@@ -211,6 +213,7 @@ export default function ProfilePage() {
       {profileQuery.isError ? null : (
         <SkillsEditor
           profileId={profileQuery.data?.id || null}
+          items={profileQuery.data?.skills ?? []}
           resumeReview={
             pendingResumeReview &&
             resumeReview &&

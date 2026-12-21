@@ -58,8 +58,8 @@ export async function getProfile() {
   return {
     ...profileData,
     skills: skillRows,
-    experience: experienceRows,
-    education: educationRows,
+    experience: experienceRows.sort(sortByMostRecent),
+    education: educationRows.sort(sortByMostRecent),
     resumes: resumeRows.map(({ stagingPath, ...resume }) => {
       void stagingPath;
       return resume;
@@ -165,6 +165,21 @@ export async function deleteEducation(id: number) {
   return { success: true as const };
 }
 
+function summarizeReview(review: {
+  changes: Array<{ kind: "add" | "update" }>;
+  unchangedCount: number;
+  duplicateCount: number;
+  invalidCount: number;
+}) {
+  return {
+    added: review.changes.filter(({ kind }) => kind === "add").length,
+    updated: review.changes.filter(({ kind }) => kind === "update").length,
+    unchanged: review.unchangedCount,
+    duplicatesSkipped: review.duplicateCount,
+    invalidSkipped: review.invalidCount,
+  };
+}
+
 export async function applyResumeSection(input: ResumeSectionApplyInput) {
   const result = db.transaction((tx) => {
     if (input.section === "skills") {
@@ -177,18 +192,11 @@ export async function applyResumeSection(input: ResumeSectionApplyInput) {
           tx.update(skills).set(change.value).where(eq(skills.id, change.currentId)).run();
         }
       }
-      return {
-        added: review.changes.filter(({ kind }) => kind === "add").length,
-        updated: review.changes.filter(({ kind }) => kind === "update").length,
-        unchanged: review.unchangedCount,
-        duplicatesSkipped: review.duplicateCount,
-        invalidSkipped: review.invalidCount,
-      };
+      return summarizeReview(review);
     }
 
     if (input.section === "experience") {
-      const current = tx.select().from(experience)
-        .where(eq(experience.profileId, input.profileId)).all();
+      const current = tx.select().from(experience).where(eq(experience.profileId, input.profileId)).all();
       const review = buildExperienceResumeReview(current, input.items);
       for (const change of review.changes) {
         const { highlights, ...values } = change.value;
@@ -198,45 +206,24 @@ export async function applyResumeSection(input: ResumeSectionApplyInput) {
           highlights: highlights?.length ? JSON.stringify(highlights) : null,
         };
         if (change.kind === "add") {
-          tx.insert(experience).values({
-            ...databaseValues,
-            profileId: input.profileId,
-          }).run();
+          tx.insert(experience).values({ ...databaseValues, profileId: input.profileId }).run();
         } else if (change.currentId) {
-          tx.update(experience).set(databaseValues)
-            .where(eq(experience.id, change.currentId)).run();
+          tx.update(experience).set(databaseValues).where(eq(experience.id, change.currentId)).run();
         }
       }
-      return {
-        added: review.changes.filter(({ kind }) => kind === "add").length,
-        updated: review.changes.filter(({ kind }) => kind === "update").length,
-        unchanged: review.unchangedCount,
-        duplicatesSkipped: review.duplicateCount,
-        invalidSkipped: review.invalidCount,
-      };
+      return summarizeReview(review);
     }
 
-    const current = tx.select().from(education)
-      .where(eq(education.profileId, input.profileId)).all();
+    const current = tx.select().from(education).where(eq(education.profileId, input.profileId)).all();
     const review = buildEducationResumeReview(current, input.items);
     for (const change of review.changes) {
       if (change.kind === "add") {
-        tx.insert(education).values({
-          ...change.value,
-          profileId: input.profileId,
-        }).run();
+        tx.insert(education).values({ ...change.value, profileId: input.profileId }).run();
       } else if (change.currentId) {
-        tx.update(education).set(change.value)
-          .where(eq(education.id, change.currentId)).run();
+        tx.update(education).set(change.value).where(eq(education.id, change.currentId)).run();
       }
     }
-    return {
-      added: review.changes.filter(({ kind }) => kind === "add").length,
-      updated: review.changes.filter(({ kind }) => kind === "update").length,
-      unchanged: review.unchangedCount,
-      duplicatesSkipped: review.duplicateCount,
-      invalidSkipped: review.invalidCount,
-    };
+    return summarizeReview(review);
   }, { behavior: "immediate" });
 
   if (result.added > 0 || result.updated > 0) await scheduleProfileRematch();

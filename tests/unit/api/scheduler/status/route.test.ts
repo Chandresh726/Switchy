@@ -1,6 +1,6 @@
-import type { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   getSchedulerStatus: vi.fn(),
@@ -51,13 +51,7 @@ describe("scheduler status route", () => {
   });
 
   it("returns a client-valid scheduler recovery response", async () => {
-    const response = await POST(new Request("http://localhost/api/scheduler/recover", {
-      method: "POST",
-      headers: {
-        origin: "http://localhost",
-        "x-switchy-request": "true",
-      },
-    }) as NextRequest);
+    const response = await POST(createAuthenticatedRequest("/api/scheduler/recover", { method: "POST" }));
     const body = await response.json();
 
     expect(response.status).toBe(200);

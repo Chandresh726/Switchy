@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { buildJobFingerprintFromRecord } from "@/lib/ai/artifacts/fingerprints";
 import { createAIWorkRecords } from "@/lib/ai/work-items/contracts";
@@ -64,6 +64,14 @@ function buildScrapedJobFingerprint(job: {
   }
 }
 
+const JS_TRIM_WHITESPACE_CHARS = [
+  "\t", "\n", "\v", "\f", "\r", " ",
+  "\u00A0", "\u1680",
+  "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005",
+  "\u2006", "\u2007", "\u2008", "\u2009", "\u200A",
+  "\u2028", "\u2029", "\u202F", "\u205F", "\u3000", "\uFEFF",
+].join("");
+
 export class DrizzleScraperRepository implements IScraperRepository {
   constructor(private readonly database: typeof db = db) {}
 
@@ -83,7 +91,7 @@ export class DrizzleScraperRepository implements IScraperRepository {
   }
 
   async getExistingJobs(companyId: number): Promise<ExistingJob[]> {
-    return this.database
+    const rows = await this.database
       .select({
         id: jobs.id,
         externalId: jobs.externalId,
@@ -91,7 +99,7 @@ export class DrizzleScraperRepository implements IScraperRepository {
         url: jobs.url,
         location: jobs.location,
         status: jobs.status,
-        description: jobs.description,
+        hasDescription: sql<number>`case when ${jobs.description} is not null and trim(${jobs.description}, ${JS_TRIM_WHITESPACE_CHARS}) <> '' then 1 else 0 end`,
         descriptionFormat: jobs.descriptionFormat,
         locationType: jobs.locationType,
         department: jobs.department,
@@ -107,6 +115,7 @@ export class DrizzleScraperRepository implements IScraperRepository {
       })
       .from(jobs)
       .where(eq(jobs.companyId, companyId));
+    return rows.map((row) => ({ ...row, hasDescription: Boolean(row.hasDescription) }));
   }
 
   async getSetting(key: string): Promise<string | null> {
@@ -168,7 +177,9 @@ export class DrizzleScraperRepository implements IScraperRepository {
             Boolean(job.externalId && openExternalIds.has(job.externalId))
         )
         .map((job) => job.id);
+      const reopenedJobIds = new Set(jobIdsToReopen);
       const listedJobIds = new Set(seenJobIds);
+      const statusesToArchive = new Set(input.statusesToArchive);
       const archiveCandidates = input.archiveCandidateExternalIds
         ? new Set(input.archiveCandidateExternalIds) : undefined;
       const jobIdsToArchive = input.archiveMissing
@@ -176,7 +187,7 @@ export class DrizzleScraperRepository implements IScraperRepository {
             .filter((job) => {
               if (!job.externalId) return false;
               return (
-                input.statusesToArchive.includes(job.status) &&
+                statusesToArchive.has(job.status) &&
                 (!archiveCandidates || archiveCandidates.has(job.externalId)) &&
                 !openExternalIds.has(job.externalId)
               );
@@ -277,39 +288,56 @@ export class DrizzleScraperRepository implements IScraperRepository {
           (job.sourceUpdatedAt !== undefined && job.sourceUpdatedAt.getTime() !== existingJob.sourceUpdatedAt?.getTime()) ||
           (job.descriptionFormat !== undefined && job.descriptionFormat !== existingJob.descriptionFormat) ||
           (job.locations !== undefined && JSON.stringify(job.locations) !== JSON.stringify(existingJob.sourceLocations));
-        const affected = tx
-          .update(jobs)
-          .set({
-            title: job.title,
-            url: job.url,
-            location: job.location,
-            locationType: job.locationType,
-            department: job.department,
-            description: job.description?.trim() ? job.description : undefined,
-            descriptionFormat: job.description?.trim() ? job.descriptionFormat : undefined,
-            salary: job.salary,
-            employmentType: job.employmentType,
-            seniorityLevel: job.seniorityLevel,
-            aiFingerprint: fingerprint,
-            postedDate: job.postedDate,
-            sourceUpdatedAt: job.sourceUpdatedAt,
-            sourceLocations: job.locations,
-            descriptionQuality: job.description?.trim() ? job.descriptionQuality ?? "full" : undefined,
-            detailsFetchedAt: detailsFetchedAt ?? (job.description?.trim() && job.descriptionQuality !== "teaser" ? writeStartedAt : undefined),
-            listingUpdatedAt: listingChanged ? writeStartedAt : undefined,
-            updatedAt: contentChanged ? writeStartedAt : undefined,
-          })
-          .where(and(eq(jobs.id, existingJobId), eq(jobs.companyId, input.companyId)))
-          .returning({ id: jobs.id })
-          .all().length;
-        if (contentChanged) jobsUpdated += affected;
-        if (fingerprintChanged && mergedJob.description?.trim() && job.descriptionQuality !== "teaser" &&
-            (["new", "viewed", "interested", "rejected"].includes(existingJob.status) || jobIdsToReopen.includes(existingJobId))) {
-          updatedMatchableIds.add(existingJobId);
+        const nextDescriptionQuality = job.description?.trim() ? job.descriptionQuality ?? "full" : undefined;
+        const nextDetailsFetchedAt =
+          detailsFetchedAt ??
+          (job.description?.trim() && job.descriptionQuality !== "teaser" &&
+            (contentChanged || existingJob.detailsFetchedAt === null)
+            ? writeStartedAt
+            : undefined);
+        const aiFingerprintChanged = fingerprint !== existingJob.aiFingerprint;
+        const descriptionQualityChanged =
+          nextDescriptionQuality !== undefined && nextDescriptionQuality !== existingJob.descriptionQuality;
+        const detailsFetchedAtChanged =
+          nextDetailsFetchedAt !== undefined &&
+          nextDetailsFetchedAt.getTime() !== existingJob.detailsFetchedAt?.getTime();
+        const needsWrite =
+          contentChanged || aiFingerprintChanged || descriptionQualityChanged || detailsFetchedAtChanged;
+        if (needsWrite) {
+          const affected = tx
+            .update(jobs)
+            .set({
+              title: job.title,
+              url: job.url,
+              location: job.location,
+              locationType: job.locationType,
+              department: job.department,
+              description: job.description?.trim() ? job.description : undefined,
+              descriptionFormat: job.description?.trim() ? job.descriptionFormat : undefined,
+              salary: job.salary,
+              employmentType: job.employmentType,
+              seniorityLevel: job.seniorityLevel,
+              aiFingerprint: fingerprint,
+              postedDate: job.postedDate,
+              sourceUpdatedAt: job.sourceUpdatedAt,
+              sourceLocations: job.locations,
+              descriptionQuality: nextDescriptionQuality,
+              detailsFetchedAt: nextDetailsFetchedAt,
+              listingUpdatedAt: listingChanged ? writeStartedAt : undefined,
+              updatedAt: contentChanged ? writeStartedAt : undefined,
+            })
+            .where(and(eq(jobs.id, existingJobId), eq(jobs.companyId, input.companyId)))
+            .returning({ id: jobs.id })
+            .all().length;
+          if (contentChanged) jobsUpdated += affected;
+          if (existingJob.url !== job.url) {
+            currentJobsByUrl.delete(existingJob.url);
+            currentJobsByUrl.set(job.url, { ...existingJob, url: job.url });
+          }
         }
-        if (existingJob) {
-          currentJobsByUrl.delete(existingJob.url);
-          currentJobsByUrl.set(job.url, { ...existingJob, url: job.url });
+        if (fingerprintChanged && mergedJob.description?.trim() && job.descriptionQuality !== "teaser" &&
+            (["new", "viewed", "interested", "rejected"].includes(existingJob.status) || reopenedJobIds.has(existingJobId))) {
+          updatedMatchableIds.add(existingJobId);
         }
       }
 
@@ -406,12 +434,14 @@ export class DrizzleScraperRepository implements IScraperRepository {
         });
         tx.insert(matchSessions).values(matchWork.session).run();
         tx.insert(aiWorkItems).values(matchWork.workItem).run();
-        tx.insert(matchSessionJobs).values(matchableJobIds.map((jobId) => ({
-          sessionId: matchOutboxId,
-          jobId,
-          createdAt: completedAt,
-          updatedAt: completedAt,
-        }))).run();
+        for (const jobIdChunk of chunkSqliteParameters(matchableJobIds, SQLITE_INSERT_CHUNK_SIZE)) {
+          tx.insert(matchSessionJobs).values(jobIdChunk.map((jobId) => ({
+            sessionId: matchOutboxId,
+            jobId,
+            createdAt: completedAt,
+            updatedAt: completedAt,
+          }))).run();
+        }
       }
 
       return {

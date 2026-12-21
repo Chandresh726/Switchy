@@ -1,5 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Briefcase } from "lucide-react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +9,7 @@ import { AIWorkspacePage } from "@/components/ai-workspace/ai-workspace-page";
 import { JobList } from "@/components/jobs/job-list";
 import { queryKeys } from "@/lib/query-keys";
 import { APIClientError } from "@/lib/api/errors";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   getCompanies: vi.fn(),
@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   getJobs: vi.fn(),
   getJobStatusCounts: vi.fn(),
   getProfile: vi.fn(),
-  getStats: vi.fn(),
   getDashboard: vi.fn(),
   replace: vi.fn(),
   routeId: "42",
@@ -40,7 +39,7 @@ vi.mock("@/lib/api/clients/jobs", () => ({
   updateJob: vi.fn(),
 }));
 vi.mock("@/lib/api/clients/profile", () => ({ getProfile: mocks.getProfile }));
-vi.mock("@/lib/api/clients/stats", () => ({ getStats: mocks.getStats, getDashboard: mocks.getDashboard }));
+vi.mock("@/lib/api/clients/stats", () => ({ getDashboard: mocks.getDashboard }));
 vi.mock("@/lib/hooks/use-queued-job-match", () => ({
   useQueuedJobMatch: () => ({
     mutation: { isPending: false, mutate: vi.fn() },
@@ -98,7 +97,7 @@ const listJob = {
   matchResultId: "result-42",
   matchBreakdown: null,
   matchStale: false,
-  matchLegacy: false,
+    matchLegacy: false,
   matchSummary: "Strong match",
   matchReasoning: [],
   matchRunId: "run-42",
@@ -128,16 +127,7 @@ const company = {
   updatedAt: "2026-07-16T00:00:00.000Z",
 };
 
-function renderWithClient(ui: React.ReactNode) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false },
-    },
-  });
-  render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
-  return queryClient;
-}
+const renderWithClient = (ui: React.ReactNode) => renderWithQueryClient(ui).queryClient;
 
 describe("job data consumers", () => {
   beforeEach(() => {
@@ -150,21 +140,7 @@ describe("job data consumers", () => {
     mocks.getCompanies.mockResolvedValue([company]);
     mocks.getJob.mockResolvedValue(detailJob);
     mocks.getProfile.mockResolvedValue({ id: 1, name: "Test User" });
-    mocks.getDashboard.mockImplementation(async () => {
-      const entries = await Promise.allSettled([
-        mocks.getStats(), mocks.getJobs({ matchBands: ["high", "good"] }),
-        mocks.getJobs({ sortBy: "activityAt" }), mocks.getJobs({ status: "applied" }),
-      ]);
-      const errors: Record<string, unknown> = {};
-      const keys = ["stats", "highMatches", "recentJobs", "appliedJobs"];
-      const values = Object.fromEntries(entries.map((entry, index) => {
-        if (entry.status === "fulfilled") return [keys[index], entry.value];
-        errors[keys[index]] = { error: entry.reason.message, code: entry.reason.code, requestId: entry.reason.requestId };
-        return [keys[index], null];
-      }));
-      return { ...values, errors };
-    });
-    mocks.getStats.mockResolvedValue({
+    const dashboardStats = {
       totalJobs: 3,
       totalCompanies: 1,
       highMatchJobs: 1,
@@ -184,6 +160,20 @@ describe("job data consumers", () => {
       activeHighMatchJobs: 1,
       statusCounts: { new: 1, viewed: 1, interested: 0, applied: 1, rejected: 0, archived: 0 },
       recentActivity: { discovered: 1, viewed: 1, applied: 1 },
+    };
+    mocks.getDashboard.mockImplementation(async () => {
+      const entries = await Promise.allSettled([
+        Promise.resolve(dashboardStats), mocks.getJobs({ matchBands: ["high", "good"] }),
+        mocks.getJobs({ sortBy: "activityAt" }), mocks.getJobs({ status: "applied" }),
+      ]);
+      const errors: Record<string, unknown> = {};
+      const keys = ["stats", "highMatches", "recentJobs", "appliedJobs"];
+      const values = Object.fromEntries(entries.map((entry, index) => {
+        if (entry.status === "fulfilled") return [keys[index], entry.value];
+        errors[keys[index]] = { error: entry.reason.message, code: entry.reason.code, requestId: entry.reason.requestId };
+        return [keys[index], null];
+      }));
+      return { ...values, errors };
     });
   });
 

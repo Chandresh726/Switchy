@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { IBrowserClient } from "@/lib/scraper/infrastructure/browser-client";
 import type { HttpRequestOptions } from "@/lib/scraper/infrastructure/http-client";
 import { EightfoldScraper } from "@/lib/scraper/platforms/eightfold";
 import {
   createEightfoldDetailResponse,
   createEightfoldSearchResponse,
 } from "@test/fixtures/platforms/eightfold";
-import { createHttpClientStub } from "@test/helpers/scraper-clients";
+import {
+  createBrowserClientStub,
+  createHttpClientStub,
+} from "@test/helpers/scraper-clients";
 
 type FetchMock = ReturnType<
   typeof vi.fn<(url: string, options?: HttpRequestOptions) => Promise<Response>>
@@ -17,14 +19,8 @@ function browserClient(bootstrap = vi.fn(async () => ({
   baseUrl: "https://apply.careers.microsoft.com",
   cookies: "session=fresh",
   domain: "microsoft.com",
-}))): IBrowserClient {
-  return {
-    bootstrap,
-    withBrowser: vi.fn(async () => {
-      throw new Error("not used");
-    }),
-    close: vi.fn(async () => undefined),
-  };
+}))) {
+  return createBrowserClientStub({ bootstrap });
 }
 
 describe("EightfoldScraper", () => {

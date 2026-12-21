@@ -1,18 +1,16 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { JobCard } from "@/components/jobs/job-card";
 import { queryKeys } from "@/lib/query-keys";
+import { createTestQueryClient, renderWithQueryClient } from "@test/helpers/ui-query";
 
 describe("JobCard match actions", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("refreshes status queries and polls the session returned by the match action", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-    });
+    const queryClient = createTestQueryClient();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     const requests: Array<{ method: string; url: string }> = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -44,28 +42,27 @@ describe("JobCard match actions", () => {
         completedAt: new Date().toISOString(),
       });
     }));
-    render(
-      <QueryClientProvider client={queryClient}>
-        <JobCard currentTime={Date.now()} job={{
-          id: 42,
-          title: "Synthetic Engineer",
-          url: "https://example.test/jobs/42",
-          location: "2 Locations",
-          sourceLocations: ["New Delhi", "Mumbai"],
-          locationType: "remote",
-          department: "Engineering",
-          salary: null,
-          employmentType: "full-time",
-          seniorityLevel: "senior",
-          status: "new",
-          matchScore: null,
-          postedDate: null,
-          discoveredAt: new Date().toISOString(),
-          listingUpdatedAt: null,
-          viewedAt: null,
-          company: { id: 7, name: "Example", logoUrl: null, platform: "custom" },
-        }} />
-      </QueryClientProvider>
+    renderWithQueryClient(
+      <JobCard currentTime={Date.now()} job={{
+        id: 42,
+        title: "Synthetic Engineer",
+        url: "https://example.test/jobs/42",
+        location: "2 Locations",
+        sourceLocations: ["New Delhi", "Mumbai"],
+        locationType: "remote",
+        department: "Engineering",
+        salary: null,
+        employmentType: "full-time",
+        seniorityLevel: "senior",
+        status: "new",
+        matchScore: null,
+        postedDate: null,
+        discoveredAt: new Date().toISOString(),
+        listingUpdatedAt: null,
+        viewedAt: null,
+        company: { id: 7, name: "Example", logoUrl: null, platform: "custom" },
+      }} />,
+      queryClient
     );
     const user = userEvent.setup();
     expect(screen.getByText("New Delhi; Mumbai")).toBeTruthy();

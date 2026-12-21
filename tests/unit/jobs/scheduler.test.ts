@@ -207,23 +207,17 @@ describe("scheduler recovery", () => {
     );
   });
 
-  it("migrates legacy scheduler keys into one versioned recovery record", async () => {
-    store.settings.set("scheduler.pendingRecovery", { key: "scheduler.pendingRecovery", value: "true" });
-    store.settings.set("scheduler.missedCount", { key: "scheduler.missedCount", value: "2" });
-    store.settings.set("scheduler.oldestMissedRun", { key: "scheduler.oldestMissedRun", value: "2026-04-05T00:30:00.000Z" });
-    store.settings.set("scheduler.latestMissedRun", { key: "scheduler.latestMissedRun", value: "2026-04-05T06:30:00.000Z" });
+  it("initializes an empty versioned recovery record when none exists", async () => {
     const scheduler = await import("@/lib/jobs/scheduler");
 
     scheduler.migrateSchedulerRecoveryState();
 
     expect(JSON.parse(store.settings.get("scheduler.recovery.v1")?.value ?? "{}")).toEqual({
       version: 1,
-      pendingMissedCount: 2,
-      oldestMissedRun: "2026-04-05T00:30:00.000Z",
-      latestMissedRun: "2026-04-05T06:30:00.000Z",
+      pendingMissedCount: 0,
+      oldestMissedRun: null,
+      latestMissedRun: null,
     });
-    expect(store.settings.has("scheduler.pendingRecovery")).toBe(false);
-    expect(store.settings.has("scheduler.missedCount")).toBe(false);
   });
 
   it("preserves unsupported future scheduler recovery records", async () => {
@@ -234,17 +228,15 @@ describe("scheduler recovery", () => {
       latestMissedRun: "2026-04-05T06:30:00.000Z",
     });
     store.settings.set("scheduler.recovery.v1", { key: "scheduler.recovery.v1", value: future });
-    store.settings.set("scheduler.pendingRecovery", { key: "scheduler.pendingRecovery", value: "true" });
     const scheduler = await import("@/lib/jobs/scheduler");
 
     expect(() => scheduler.migrateSchedulerRecoveryState()).toThrow(
       "Scheduler recovery state version is unsupported"
     );
     expect(store.settings.get("scheduler.recovery.v1")?.value).toBe(future);
-    expect(store.settings.has("scheduler.pendingRecovery")).toBe(true);
   });
 
-  it("rejects invalid persisted scheduler timestamps without deleting legacy state", async () => {
+  it("rejects invalid persisted scheduler timestamps", async () => {
     const invalid = JSON.stringify({
       version: 1,
       pendingMissedCount: 1,
@@ -252,14 +244,12 @@ describe("scheduler recovery", () => {
       latestMissedRun: "2026-04-05T06:30:00.000Z",
     });
     store.settings.set("scheduler.recovery.v1", { key: "scheduler.recovery.v1", value: invalid });
-    store.settings.set("scheduler.missedCount", { key: "scheduler.missedCount", value: "1" });
     const scheduler = await import("@/lib/jobs/scheduler");
 
     expect(() => scheduler.migrateSchedulerRecoveryState()).toThrow(
       "Scheduler recovery state is invalid"
     );
     expect(store.settings.get("scheduler.recovery.v1")?.value).toBe(invalid);
-    expect(store.settings.has("scheduler.missedCount")).toBe(true);
   });
 
   it("rolls back scheduler recovery state and session metadata on an injected write failure", async () => {
@@ -746,5 +736,70 @@ describe("scheduler recovery", () => {
     const status = await scheduler.getSchedulerStatus();
     expect(status.pendingMissedCount).toBe(0);
     expect(status.backendOwned).toBe(true);
+  });
+
+  it("keeps getSchedulerStatus read-only without starting or stopping cron tasks", async () => {
+    const cron = await import("node-cron");
+    const scheduler = await import("@/lib/jobs/scheduler");
+
+    const beforeStart = await scheduler.getSchedulerStatus();
+    expect(beforeStart.isEnabled).toBe(true);
+    expect(beforeStart.isActive).toBe(false);
+    expect(beforeStart.watchdogActive).toBe(false);
+    expect(cron.default.schedule).not.toHaveBeenCalled();
+
+    await scheduler.startScheduler();
+    const registeredTask = store.task;
+    store.settings.set("scheduler_enabled", {
+      key: "scheduler_enabled",
+      value: "false",
+    });
+
+    const whileDisabled = await scheduler.getSchedulerStatus();
+    expect(whileDisabled.isEnabled).toBe(false);
+    expect(whileDisabled.isActive).toBe(false);
+    expect(registeredTask?.stop).not.toHaveBeenCalled();
+  });
+
+  it("retries migration and scheduler start safely on watchdog tick after an initial boot failure", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const cron = await import("node-cron");
+    const scheduler = await import("@/lib/jobs/scheduler");
+
+    // Simulate initial migration failure followed by recovery on a later watchdog tick.
+    store.failSettingKey = "scheduler.recovery.v1";
+    await scheduler.runSchedulerWatchdogTick();
+    expect(cron.default.schedule).not.toHaveBeenCalled();
+
+    store.failSettingKey = null;
+    await scheduler.runSchedulerWatchdogTick();
+
+    expect(cron.default.schedule).toHaveBeenCalledTimes(1);
+    const status = await scheduler.getSchedulerStatus();
+    expect(status.isActive).toBe(true);
+    expect(status.pendingMissedCount).toBe(0);
+  });
+
+  it("reconciles offline missed runs on watchdog recovery when initial boot failed before boot recovery", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const scheduler = await import("@/lib/jobs/scheduler");
+
+    store.settings.set("scheduler.lastRun", {
+      key: "scheduler.lastRun",
+      value: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
+    });
+    store.failSettingKey = "scheduler.recovery.v1";
+    await scheduler.runSchedulerWatchdogTick();
+    expect(store.scrapeAllCompanies).not.toHaveBeenCalled();
+
+    store.failSettingKey = null;
+    await scheduler.runSchedulerWatchdogTick();
+
+    expect(store.scrapeAllCompanies).toHaveBeenCalledTimes(1);
+    expect(store.scrapeAllCompanies).toHaveBeenCalledWith("scheduler_recovery");
+    const status = await scheduler.getSchedulerStatus();
+    expect(status.isActive).toBe(true);
+    expect(status.pendingMissedCount).toBe(0);
   });
 });

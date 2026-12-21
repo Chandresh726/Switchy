@@ -8,15 +8,13 @@ import { insertJobsWithMatches } from "@test/helpers/match-fixtures";
 const harness = createSqliteTestHarness("switchy-stats-match-projection-");
 
 afterEach(() => {
-  vi.doUnmock("@/lib/db");
   vi.doUnmock("@/lib/ai/matcher/presentation");
   vi.resetModules();
 });
 
 describe("dashboard match statistics", () => {
   it("returns contract-valid empty statistics for explicit 30 and 90 day periods", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue(null),
@@ -42,8 +40,7 @@ describe("dashboard match statistics", () => {
   });
 
   it("counts explicit legacy matches when a current matcher context exists", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue({
@@ -79,8 +76,7 @@ describe("dashboard match statistics", () => {
   });
 
   it("reports current status counts and bounded recent activity without changing legacy counters", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue(null),
@@ -126,9 +122,8 @@ describe("dashboard match statistics", () => {
   });
 
   it("uses the selected current match result for active high-match totals", async () => {
-    const { database } = harness.createDatabase();
+    const { database } = harness.createMockedDatabase();
     const candidateFingerprint = "a".repeat(64);
-    vi.doMock("@/lib/db", () => ({ db: database }));
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue({
@@ -171,8 +166,7 @@ describe("dashboard match statistics", () => {
   });
 
   it("keeps prior-profile match scores in dashboard totals", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue({

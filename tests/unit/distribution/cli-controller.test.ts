@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import { doctorCommand, startCommand, stopCommand } from "../../../packages/cli/src/commands";
 import { startRuntime } from "../../../packages/cli/src/controller";
 import { writeJsonFileAtomic } from "../../../packages/cli/src/files";
@@ -16,12 +16,12 @@ vi.mock("../../../packages/cli/src/process-manager", () => ({
 }));
 vi.mock("../../../packages/cli/src/updater", () => ({ installUpdate: mocks.install, recoverInterruptedUpdate: async () => false }));
 vi.mock("../../../packages/cli/src/lifecycle", () => ({ prepareLifecycleHost: async () => undefined }));
-let root: string;
+const tempDirs = createTempDirectoryTracker("switchy-controller-");
 let paths: ReturnType<typeof getSwitchyPaths>;
 const record = { schemaVersion: 1, pid: 123, instanceId: "test", version: "1.1.0", port: 6767, hostname: "127.0.0.1", startedAt: new Date().toISOString() };
 beforeEach(async () => {
   vi.resetAllMocks();
-  root = await mkdtemp(path.join(os.tmpdir(), "switchy-controller-"));
+  const root = await tempDirs.create();
   vi.stubEnv("SWITCHY_HOME", root);
   paths = getSwitchyPaths();
   await ensureSwitchyDirectories(paths);
@@ -30,7 +30,6 @@ beforeEach(async () => {
   mocks.running.mockResolvedValue(null);
   mocks.stop.mockResolvedValue(true);
 });
-afterEach(async () => { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 
 it("sends every explicit version change through the protected updater", async () => {
   mocks.install.mockResolvedValue(false);

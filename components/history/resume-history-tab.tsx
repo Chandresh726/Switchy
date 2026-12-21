@@ -1,9 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   CheckCircle2,
   FileText,
@@ -17,28 +15,21 @@ import { AIUsageOverview } from "@/components/history/ai-usage-overview";
 import { ResumeHistoryCard } from "@/components/history/resume-history-card";
 import { RESUME_HISTORY_POLL_INTERVAL_MS } from "@/components/history/resume-history-state";
 import { OverviewCard } from "@/components/history/shared/overview-card";
+import { SessionGroups } from "@/components/history/shared/session-groups";
 import { ApiErrorState } from "@/components/ui/api-error-state";
 import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
 import { getResumeHistoryList } from "@/lib/api/clients/history";
+import { useHistoryPagination } from "@/lib/hooks/use-history-pagination";
 import { queryKeys } from "@/lib/query-keys";
-import {
-  formatDurationMs,
-  formatRelativeTime,
-  groupSessionsByDate,
-} from "@/lib/utils/format";
+import { formatDurationMs, formatRelativeTime } from "@/lib/utils/format";
 
 export function ResumeHistoryTab() {
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const offset = (currentPage - 1) * pageSize;
-  const query = { limit: pageSize, offset };
-  const { data, isLoading, isFetching, error, refetch } = useQuery({
-    queryKey: queryKeys.resumeHistory.list(query),
-    queryFn: () => getResumeHistoryList(query),
-    placeholderData: keepPreviousData,
-    refetchInterval: (query) => (
-      query.state.data?.entries.some((entry) => entry.parseState === "running")
+  const { data, isLoading, error, refetch, totalCount, showPagination, paginationProps } = useHistoryPagination({
+    queryKey: queryKeys.resumeHistory.list,
+    queryFn: getResumeHistoryList,
+    refetchInterval: (history) => (
+      history?.entries.some((entry) => entry.parseState === "running")
         ? RESUME_HISTORY_POLL_INTERVAL_MS
         : false
     ),
@@ -64,8 +55,6 @@ export function ResumeHistoryTab() {
 
   const entries = data?.entries ?? [];
   const stats = data?.stats;
-  const totalCount = data?.pagination.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
   if (totalCount === 0) {
     return (
@@ -93,11 +82,11 @@ export function ResumeHistoryTab() {
 
   // Date grouping is shared with the other history tabs, which key off session
   // timestamps rather than a single created-at field.
-  const groupedEntries = groupSessionsByDate(entries.map((entry) => ({
+  const sessionEntries = entries.map((entry) => ({
     ...entry,
     startedAt: entry.createdAt ? new Date(entry.createdAt) : null,
     completedAt: null,
-  })));
+  }));
   const lastUploadAt = stats?.lastUploadAt ? new Date(stats.lastUploadAt) : null;
 
   return (
@@ -143,33 +132,16 @@ export function ResumeHistoryTab() {
         </div>
       ) : null}
 
-      {Array.from(groupedEntries.entries()).map(([date, dateEntries]) => (
-        <div key={date} className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-          <h3 className="sticky top-0 z-10 mb-3 border-b border-border/60 bg-background/95 py-2 text-xs font-medium uppercase tracking-wider text-muted-foreground backdrop-blur-sm supports-backdrop-filter:bg-background/80">
-            {date}
-          </h3>
-          <div className="space-y-3">
-            {dateEntries.map((entry) => (
-              <ResumeHistoryCard key={entry.id} entry={entry} />
-            ))}
-          </div>
-        </div>
-      ))}
+      <SessionGroups
+        sessions={sessionEntries}
+        renderSession={(entry) => <ResumeHistoryCard key={entry.id} entry={entry} />}
+      />
 
-      {totalPages > 1 ? (
+      {showPagination ? (
         <Pagination
-          currentPage={currentPage}
-          totalPages={totalPages}
-          totalCount={totalCount}
-          pageSize={pageSize}
+          {...paginationProps}
           ariaLabel="Resume history pagination"
           itemLabel="entries"
-          isFetching={isFetching}
-          onPageChange={setCurrentPage}
-          onPageSizeChange={(size) => {
-            setPageSize(size);
-            setCurrentPage(1);
-          }}
           pageSizeOptions={[10, 20, 50]}
         />
       ) : null}

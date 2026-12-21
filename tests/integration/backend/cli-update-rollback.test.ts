@@ -1,14 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
 import { migrateLocalDatabase } from "@/lib/db/migrations";
 import * as schema from "@/lib/db/schema";
 import { settings } from "@/lib/db/schema";
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import { writeJsonFileAtomic } from "../../../packages/cli/src/files";
 import { ensureSwitchyDirectories, getSwitchyPaths } from "../../../packages/cli/src/paths";
 import { installUpdate } from "../../../packages/cli/src/updater";
@@ -18,26 +18,26 @@ vi.mock("../../../packages/cli/src/process-manager", () => ({
 }));
 vi.mock("../../../packages/cli/src/release", async (original) => ({
   ...await original<typeof import("../../../packages/cli/src/release")>(),
-  installRuntime: async (_version: string, paths: ReturnType<typeof getSwitchyPaths>) => path.join(paths.versions, "1.1.0"),
+  installRuntime: async (version: string, paths: ReturnType<typeof getSwitchyPaths>) => path.join(paths.versions, version),
 }));
 vi.mock("../../../packages/cli/src/runtime", async (original) => ({
   ...await original<typeof import("../../../packages/cli/src/runtime")>(), ensurePlaywrightBrowser: vi.fn(), runDatabaseMigration: vi.fn(),
 }));
-let root: string;
+const tempDirs = createTempDirectoryTracker("switchy-sqlite-update-");
 let paths: ReturnType<typeof getSwitchyPaths>;
 beforeEach(async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "switchy-sqlite-update-"));
+  const root = await tempDirs.create();
   paths = getSwitchyPaths(root);
   await ensureSwitchyDirectories(paths);
   await mkdir(paths.productionData);
-  await mkdir(path.join(paths.versions, "1.1.0/bin"), { recursive: true });
-  await writeFile(path.join(paths.versions, "1.1.0/bin/lifecycle.cjs"), "");
-  await writeJsonFileAtomic(path.join(paths.versions, "1.1.0/switchy-runtime.json"), { lifecycleProtocol: 2 });
   await writeJsonFileAtomic(paths.currentVersion, { schemaVersion: 1, version: "1.0.0" });
 });
-afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
-it("restores a real SQLite database, uploads and the encryption secret after a failed migration", async () => {
+it.each(["1.1.0", "1.1.0-beta.2"])("restores SQLite, uploads and the encryption secret after a failed %s migration", async (version) => {
+  const runtimeDirectory = path.join(paths.versions, version);
+  await mkdir(path.join(runtimeDirectory, "bin"), { recursive: true });
+  await writeFile(path.join(runtimeDirectory, "bin/lifecycle.cjs"), "");
+  await writeJsonFileAtomic(path.join(runtimeDirectory, "switchy-runtime.json"), { lifecycleProtocol: 2 });
   const databasePath = path.join(paths.productionData, "switchy.db");
   const seed = new Database(databasePath);
   try {
@@ -55,7 +55,17 @@ it("restores a real SQLite database, uploads and the encryption secret after a f
     await writeFile(path.join(paths.productionData, "encryption.secret"), "candidate-secret");
     throw new Error("migration interrupted");
   });
-  await expect(installUpdate(paths, "1.1.0", true)).rejects.toThrow("migration interrupted");
+  await writeJsonFileAtomic(paths.processRecord, {
+    schemaVersion: 1,
+    pid: process.pid,
+    instanceId: "stale-candidate",
+    version,
+    hostname: "127.0.0.1",
+    port: 6767,
+    startedAt: new Date().toISOString(),
+  });
+  await expect(installUpdate(paths, version, true)).rejects.toThrow("migration interrupted");
+  await expect(readFile(paths.processRecord, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   const restored = new Database(databasePath);
   try {
     expect(drizzle(restored).select().from(settings).all()).toEqual(expect.arrayContaining([

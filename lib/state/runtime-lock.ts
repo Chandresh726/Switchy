@@ -2,9 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import {
   mkdir,
@@ -18,6 +16,7 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { writeJsonFileAtomicSync } from "../runtime/atomic-file";
 import { buildProcessLockMetadata, isRecordedProcessActive } from "../runtime/process-identity";
 import { getStateCoordinationDir } from "./paths";
 
@@ -48,19 +47,6 @@ function runtimeLockPath(coordinationDirectory: string, pid: number): string {
 
 function restoreLockPath(coordinationDirectory: string): string {
   return path.join(coordinationDirectory, RESTORE_LOCK_DIRECTORY);
-}
-
-function writeLockFileAtomicSync(lockPath: string, payload: unknown): void {
-  const temporaryPath = `${lockPath}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporaryPath, `${JSON.stringify(payload)}\n`, {
-      flag: "wx",
-      mode: 0o600,
-    });
-    renameSync(temporaryPath, lockPath);
-  } finally {
-    rmSync(temporaryPath, { force: true });
-  }
 }
 
 type ReadLockResult =
@@ -94,7 +80,7 @@ export function registerRuntimeLock(
 
   const lockPath = runtimeLockPath(coordinationDirectory, process.pid);
   if (!registeredLocks.has(lockPath)) {
-    writeLockFileAtomicSync(lockPath, buildProcessLockMetadata());
+    writeJsonFileAtomicSync(lockPath, buildProcessLockMetadata());
     if (existsSync(exclusiveRestoreLock)) {
       rmSync(lockPath, { force: true });
       throw new Error("Local state restore is in progress; application startup was stopped");

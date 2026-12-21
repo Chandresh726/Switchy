@@ -1,7 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 
-import { MatchWorkPayloadSchema, parseMatchWorkPayload } from "@/lib/ai/work-items/contracts";
-import { importLegacyMatchWork } from "@/lib/ai/work-items/legacy-import";
+import { parseMatchWorkPayload } from "@/lib/ai/work-items/contracts";
 import { db } from "@/lib/db";
 import { chunkSqliteParameters } from "@/lib/db/sqlite-utils";
 import {
@@ -10,7 +9,6 @@ import {
   jobs,
   matchResults,
   matchSessions,
-  scrapeMatchOutbox,
   scrapeQueueItems,
   scrapeSessions,
   scrapingLogs,
@@ -194,42 +192,6 @@ function findOutboxes(
   companyIds: readonly number[] | null,
   activeOnly: boolean
 ): OutboxReference[] {
-  const scopedLegacy: OutboxReference[] = [];
-  if (companyIds === null) {
-    scopedLegacy.push(...tx
-      .select({
-        sessionId: scrapeMatchOutbox.id,
-        scrapingLogId: scrapeMatchOutbox.scrapingLogId,
-      })
-      .from(scrapeMatchOutbox)
-      .where(
-        activeOnly
-          ? inArray(scrapeMatchOutbox.status, ["pending", "running"])
-          : undefined
-      )
-      .all());
-  } else {
-    for (const companyBatch of chunkSqliteParameters(companyIds)) {
-      scopedLegacy.push(
-        ...tx
-        .select({
-          sessionId: scrapeMatchOutbox.id,
-          scrapingLogId: scrapeMatchOutbox.scrapingLogId,
-        })
-        .from(scrapeMatchOutbox)
-        .where(
-          activeOnly
-            ? and(
-                inArray(scrapeMatchOutbox.companyId, companyBatch),
-                inArray(scrapeMatchOutbox.status, ["pending", "running"])
-              )
-            : inArray(scrapeMatchOutbox.companyId, companyBatch)
-        )
-        .all()
-      );
-    }
-  }
-
   const targetJobIds = companyIds === null ? null : new Set<number>();
   if (companyIds !== null && targetJobIds) {
     for (const companyBatch of chunkSqliteParameters(companyIds)) {
@@ -260,7 +222,7 @@ function findOutboxes(
       ? [{ sessionId: row.sessionId, scrapingLogId: 0 }]
       : []);
   const bySession = new Map<string, OutboxReference>();
-  for (const reference of [...scopedLegacy, ...aiRefs]) {
+  for (const reference of aiRefs) {
     const existing = bySession.get(reference.sessionId);
     if (!existing || existing.scrapingLogId === 0) bySession.set(reference.sessionId, reference);
   }
@@ -353,22 +315,7 @@ function findActiveJobOutboxes(
   jobIds: readonly number[]
 ): OutboxReference[] {
   const targetJobIds = new Set(jobIds);
-  const references: OutboxReference[] = tx.select({
-      sessionId: scrapeMatchOutbox.id,
-      scrapingLogId: scrapeMatchOutbox.scrapingLogId,
-      jobIdsJson: scrapeMatchOutbox.jobIdsJson,
-    }).from(scrapeMatchOutbox)
-    .where(inArray(scrapeMatchOutbox.status, ["pending", "running"]))
-    .all()
-    .filter((row) => {
-      try {
-        const parsed = MatchWorkPayloadSchema.shape.jobIds.parse(JSON.parse(row.jobIdsJson));
-        return parsed.some((jobId) => targetJobIds.has(jobId));
-      } catch {
-        return false;
-      }
-    })
-    .map(({ sessionId, scrapingLogId }) => ({ sessionId, scrapingLogId }));
+  const references: OutboxReference[] = [];
   const aiRows = tx.select({
     sessionId: aiWorkItems.matchSessionId,
     scrapingLogId: aiWorkItems.scrapingLogId,
@@ -479,17 +426,16 @@ export class LocalDataMaintenanceService implements LocalDataMaintenance {
     const scrapeCompanyIds = findParentScrapeCompanyIds(this.database, companyIds);
     this.dataOperationGate.cancelScrapes(scrapeCompanyIds);
     this.dataOperationGate.cancelMatches({ jobIds: ids });
-    return this.dataOperationGate.runMaintenance(() => {
-      importLegacyMatchWork(this.database);
-      return this.database.transaction((tx) => {
+    return this.dataOperationGate.runMaintenance(() =>
+      this.database.transaction((tx) => {
         stopJobScopedWork(tx, companyIds, ids);
         let deleted = 0;
         for (const jobBatch of chunkSqliteParameters(ids)) {
           deleted += tx.delete(jobs).where(inArray(jobs.id, jobBatch)).returning({ id: jobs.id }).all().length;
         }
         return deleted;
-      }, { behavior: "immediate" });
-    });
+      }, { behavior: "immediate" })
+    );
   }
 
   async deleteMatchHistory(sessionId?: string): Promise<number> {

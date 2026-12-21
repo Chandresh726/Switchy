@@ -1,9 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProfileForm } from "@/components/profile/profile-form";
 import { queryKeys } from "@/lib/query-keys";
+import { createTestQueryClient, renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   getProfile: vi.fn(),
@@ -46,19 +46,9 @@ const profile = {
 };
 
 function renderProfileForm(props: React.ComponentProps<typeof ProfileForm> = {}) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, staleTime: Infinity },
-      mutations: { retry: false },
-    },
-  });
+  const queryClient = createTestQueryClient({ staleTime: Infinity });
   queryClient.setQueryData(queryKeys.profile.detail(), profile);
-
-  render(
-    <QueryClientProvider client={queryClient}>
-      <ProfileForm {...props} />
-    </QueryClientProvider>
-  );
+  renderWithQueryClient(<ProfileForm {...props} />, queryClient);
 }
 
 describe("ProfileForm review workflow", () => {

@@ -5,7 +5,6 @@ import {
   companyImportBodySchema,
   companyIdParamsSchema,
   companyBulkDeleteResponseSchema,
-  companyBulkJobsResponseSchema,
   companyBulkUpdateResponseSchema,
   companyDeleteResponseSchema,
   companyImportResponseSchema,
@@ -40,6 +39,6 @@ export const getCompanyOverview = (id: number, section: CompanyOverviewSection =
 export const refreshCompanyJobs = (companyIds: number[]) => apiJsonMutation("/api/companies/refresh-jobs", "POST", companyIdsBodySchema, { companyIds }, companyRefreshResponseSchema, "Failed to refresh jobs");
 export const matchCompanies = (companyIds: number[]) => apiJsonMutation("/api/companies/match", "POST", companyIdsBodySchema, { companyIds }, queuedMatchCommandResponseSchema, "Failed to match jobs");
 export const deleteCompanyJobs = (id: number) => apiCommand(`/api/companies/${companyPath(id)}/jobs`, "DELETE", companyJobsDeleteResponseSchema, "Failed to delete company jobs");
-export const bulkDeleteCompanyJobs = (companyIds: number[]) => apiJsonMutation("/api/companies/bulk/jobs", "DELETE", companyIdsBodySchema, { companyIds }, companyBulkJobsResponseSchema, "Failed to delete jobs");
+export const bulkDeleteCompanyJobs = (companyIds: number[]) => apiJsonMutation("/api/companies/bulk/jobs", "DELETE", companyIdsBodySchema, { companyIds }, companyJobsDeleteResponseSchema, "Failed to delete jobs");
 export const bulkDeleteCompanies = (companyIds: number[]) => apiJsonMutation("/api/companies/bulk", "DELETE", companyIdsBodySchema, { companyIds }, companyBulkDeleteResponseSchema, "Failed to delete companies");
 export const bulkSetCompaniesActive = (companyIds: number[], isActive: boolean) => apiJsonMutation("/api/companies/bulk", "PATCH", companyBulkActiveBodySchema, { companyIds, isActive }, companyBulkUpdateResponseSchema, "Failed to update companies");

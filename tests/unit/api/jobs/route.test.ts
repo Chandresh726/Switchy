@@ -1,6 +1,6 @@
-import type { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   assertAppRequest: vi.fn(),
@@ -9,9 +9,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
 }));
 
-vi.mock("@/lib/api", () => ({
-  assertAppRequest: mocks.assertAppRequest,
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: mocks.assertAppRequest }));
 
 vi.mock("@/lib/db", () => ({
   db: {
@@ -43,13 +41,12 @@ describe("jobs route mutations", () => {
     });
     mocks.update.mockReturnValue({ set });
 
-    const request = new Request("http://localhost/api/jobs/42", {
+    const request = createAuthenticatedRequest("/api/jobs/42", {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "archived" }),
+      body: { status: "archived" },
     });
 
-    const response = await PATCH(request as NextRequest, { params: Promise.resolve({ id: "42" }) });
+    const response = await PATCH(request, { params: Promise.resolve({ id: "42" }) });
     const body = await response.json();
     expect(set).toHaveBeenCalledTimes(1);
     const updateData = set.mock.calls[0][0] as Record<string, unknown>;
@@ -71,13 +68,12 @@ describe("jobs route mutations", () => {
     });
     mocks.update.mockReturnValue({ set });
 
-    const request = new Request("http://localhost/api/jobs/42", {
+    const request = createAuthenticatedRequest("/api/jobs/42", {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "viewed" }),
+      body: { status: "viewed" },
     });
 
-    const response = await PATCH(request as NextRequest, { params: Promise.resolve({ id: "42" }) });
+    const response = await PATCH(request, { params: Promise.resolve({ id: "42" }) });
     expect(set).toHaveBeenCalledTimes(1);
     const updateData = set.mock.calls[0][0] as Record<string, unknown>;
 
@@ -88,11 +84,9 @@ describe("jobs route mutations", () => {
   });
 
   it("deletes all jobs", async () => {
-    const request = new Request("http://localhost/api/maintenance/jobs/clear", {
-      method: "POST",
-    });
-
-    const response = await clearJobs(request as NextRequest);
+    const response = await clearJobs(
+      createAuthenticatedRequest("/api/maintenance/jobs/clear", { method: "POST" })
+    );
     const body = await response.json();
 
     expect(response.status).toBe(200);

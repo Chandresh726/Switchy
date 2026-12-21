@@ -1,6 +1,6 @@
 import { isUpdateMaintenance, recordMutationActivity } from "@/lib/runtime/update-maintenance";
 
-import { ValidationError } from "./error-handler";
+import { ValidationError } from "@/lib/errors";
 import { resolveLocalRequestOrigin } from "./local-host";
 
 const APP_REQUEST_HEADER = "x-switchy-request";

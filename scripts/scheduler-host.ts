@@ -12,11 +12,11 @@
 import { db } from "@/lib/db";
 import {
   SCHEDULER_SERVER_AGENT_LABEL,
-  SCHEDULER_SERVER_PORT,
   SCHEDULER_TICK_AGENT_LABEL,
   SCHEDULER_TICK_INTERVAL_SECONDS,
   getSchedulerHostStatus,
   installSchedulerHost,
+  resolveSchedulerServerPort,
   syncSchedulerHost,
   uninstallSchedulerHost,
 } from "@/lib/jobs/scheduler-host";
@@ -26,9 +26,10 @@ const command = process.argv[2];
 async function main(): Promise<void> {
   switch (command) {
     case "install": {
-      await installSchedulerHost();
+      const serverPort = await resolveSchedulerServerPort();
+      await installSchedulerHost(process.cwd(), serverPort);
       console.log(
-        `Scheduler host agents installed (${SCHEDULER_SERVER_AGENT_LABEL}, ${SCHEDULER_TICK_AGENT_LABEL} every ${SCHEDULER_TICK_INTERVAL_SECONDS}s on port ${SCHEDULER_SERVER_PORT})`
+        `Scheduler host agents installed (${SCHEDULER_SERVER_AGENT_LABEL}, ${SCHEDULER_TICK_AGENT_LABEL} every ${SCHEDULER_TICK_INTERVAL_SECONDS}s on port ${serverPort})`
       );
       break;
     }
@@ -44,13 +45,16 @@ async function main(): Promise<void> {
     }
     case "status":
     default: {
-      const status = await getSchedulerHostStatus();
+      const [status, serverPort] = await Promise.all([
+        getSchedulerHostStatus(),
+        resolveSchedulerServerPort(),
+      ]);
       console.log(JSON.stringify({
         ...status,
         serverAgentLabel: SCHEDULER_SERVER_AGENT_LABEL,
         tickAgentLabel: SCHEDULER_TICK_AGENT_LABEL,
         tickIntervalSeconds: SCHEDULER_TICK_INTERVAL_SECONDS,
-        serverPort: SCHEDULER_SERVER_PORT,
+        serverPort,
       }, null, 2));
       break;
     }

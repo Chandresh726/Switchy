@@ -40,7 +40,6 @@ function mutationRequest(
 }
 
 afterEach(() => {
-  vi.doUnmock("@/lib/db");
   vi.doUnmock("@/lib/ai/matcher/presentation");
   vi.doUnmock("@/lib/ai/matcher/profile-rematch");
   vi.doUnmock("@/lib/people/sync");
@@ -49,8 +48,7 @@ afterEach(() => {
 
 describe("actual frontend route contract compatibility", () => {
   it("serializes real company reads and writes from temporary state", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    harness.createMockedDatabase();
     vi.doMock("@/lib/people/sync", () => ({
       refreshUnmatchedCompanyMappings: vi.fn().mockResolvedValue({
         mappedPeopleCount: 0,
@@ -88,8 +86,7 @@ describe("actual frontend route contract compatibility", () => {
   });
 
   it("serializes real profile and profile-child mutations from temporary state", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/profile-rematch", () => ({
       scheduleProfileRematch: vi.fn().mockResolvedValue(undefined),
     }));
@@ -135,8 +132,7 @@ describe("actual frontend route contract compatibility", () => {
   });
 
   it("serializes real people and settings mutations from temporary state", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     const mappedCompany = database.insert(companies).values({
       name: "Mapped Contract Co",
       careersUrl: "https://example.com/mapped-contracts",

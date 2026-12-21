@@ -16,27 +16,30 @@ export async function acquireMatchingProviderPermit(
 ) {
   const accountScope = providerQuotaScope(snapshot);
   const splitCooldown = snapshot.backendKind === "opencode_cli";
-  const modelScope = splitCooldown ? providerModelScope(accountScope, snapshot.modelId) : accountScope;
-  const ceiling = snapshot.modelId.endsWith("-free") ? 1 : configuredCeiling;
+  const isFreeModel = snapshot.modelId.endsWith("-free");
+  const useModelPermit = splitCooldown || isFreeModel;
+  const modelScope = useModelPermit ? providerModelScope(accountScope, snapshot.modelId) : accountScope;
+  const modelCeiling = isFreeModel ? 1 : configuredCeiling;
+  const accountCeiling = configuredCeiling;
   const accountCooldownScope = splitCooldown ? `${accountScope}:account` : accountScope;
 
   // Legacy OpenCode account cooldowns did not distinguish actual account limits
   // from one model's limit. Only restore the new, confirmed account cooldowns.
   if (repository.getProviderCooldown) {
     const accountUntil = await repository.getProviderCooldown(accountCooldownScope);
-    adaptiveProviderLimiter.restoreCooldown(accountScope, ceiling, accountUntil);
+    adaptiveProviderLimiter.restoreCooldown(accountScope, accountCeiling, accountUntil);
     if (splitCooldown) {
       const modelUntil = await repository.getProviderCooldown(modelScope);
-      adaptiveProviderLimiter.restoreCooldown(modelScope, ceiling, modelUntil);
+      adaptiveProviderLimiter.restoreCooldown(modelScope, modelCeiling, modelUntil);
     }
   }
 
-  const modelPermit = splitCooldown
-    ? await adaptiveProviderLimiter.acquire(modelScope, ceiling, signal)
+  const modelPermit = useModelPermit
+    ? await adaptiveProviderLimiter.acquire(modelScope, modelCeiling, signal)
     : undefined;
   let accountPermit;
   try {
-    accountPermit = await adaptiveProviderLimiter.acquire(accountScope, ceiling, signal);
+    accountPermit = await adaptiveProviderLimiter.acquire(accountScope, accountCeiling, signal);
   } catch (error) {
     // An account cooldown or cancellation is not a new provider response.
     modelPermit?.release();
@@ -62,20 +65,26 @@ export async function acquireMatchingProviderPermit(
       // Keep the account permit until persistence and escalation finish, so
       // queued fallback requests cannot race past a newly confirmed account limit.
       try {
-        (modelPermit ?? accountPermit).failure(error);
-        const until = adaptiveProviderLimiter.getSnapshot(modelScope)!.cooldownUntil;
+        let until: number;
         let sharedUntil = 0;
         if (splitCooldown) {
+          modelPermit!.failure(error);
+          until = adaptiveProviderLimiter.getSnapshot(modelScope)!.cooldownUntil;
           sharedUntil = await repository.recordModelCooldown(accountScope, snapshot.modelId, until,
             error instanceof AIError && error.context?.rateLimitScope === "account");
-          adaptiveProviderLimiter.restoreCooldown(accountScope, ceiling, sharedUntil);
-        } else if (repository.setProviderCooldown) {
-          await repository.setProviderCooldown(accountScope, until);
+          adaptiveProviderLimiter.restoreCooldown(accountScope, accountCeiling, sharedUntil);
+        } else {
+          accountPermit.failure(error);
+          until = adaptiveProviderLimiter.getSnapshot(accountScope)!.cooldownUntil;
+          if (repository.setProviderCooldown) {
+            await repository.setProviderCooldown(accountScope, until);
+          }
         }
         return new AIRateLimitError("Provider is cooling down", error instanceof Error ? error : undefined,
           Math.max(getRetryAfterMs(error) ?? 0, Math.max(until, sharedUntil) - Date.now()));
       } finally {
         if (splitCooldown) accountPermit.failure(error, false);
+        else modelPermit?.failure(error, false);
       }
     },
   };

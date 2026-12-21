@@ -1,9 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { JsonEditor } from "@/components/companies/json-editor";
 import { APIClientError } from "@/lib/api/errors";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   getCompanies: vi.fn(),
@@ -20,15 +20,7 @@ describe("company JSON editor loading", () => {
     mocks.getCompanies.mockRejectedValue(
       new APIClientError("Companies unavailable", 500, "internal_error", undefined, "req-companies-json")
     );
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <JsonEditor onSuccess={vi.fn()} />
-      </QueryClientProvider>
-    );
+    renderWithQueryClient(<JsonEditor onSuccess={vi.fn()} />);
 
     expect(await screen.findByText("Companies unavailable")).toBeTruthy();
     expect(screen.getByText("Request ID: req-companies-json")).toBeTruthy();

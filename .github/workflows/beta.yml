@@ -1,0 +1,42 @@
+name: Windows beta
+
+on:
+  push:
+    tags:
+      - 'v*-beta.*'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-beta:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      SWITCHY_TARGET: win32-x64
+      SWITCHY_REQUIRED_TARGETS: win32-x64
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Validate beta version
+        shell: bash
+        run: >-
+          node -e 'const {version} = require("./packages/cli/package.json");
+          if (!/^\d+\.\d+\.\d+-beta\.[1-9]\d*$/.test(version) || process.env.GITHUB_REF_NAME !== `v${version}`)
+          throw new Error("Tag must match the CLI beta version");'
+      - uses: ./.github/actions/setup-node-pnpm
+      - run: pnpm test:unit tests/unit/distribution
+      - run: pnpm test:integration tests/integration/backend/cli-update-rollback.test.ts
+      - run: pnpm cli:build
+      - run: pnpm build
+      - run: pnpm runtime:package
+      - run: node scripts/smoke-runtime.mjs
+      - run: node scripts/create-release-manifest.mjs
+      - run: pnpm --filter '@chandresh726/switchy' pack --pack-destination "$env:GITHUB_WORKSPACE/dist/release-assets"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: switchy-windows-beta
+          path: |
+            dist/release-assets/*.tar.gz
+            dist/release-assets/*.tgz
+            dist/release-assets/switchy-manifest.json
+          if-no-files-found: error

@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CompanyNotesProvider } from "@/components/companies/company-detail/company-notes-context";
 import { CompanyNotesTab } from "@/components/companies/company-detail/company-notes-tab";
 import { queryKeys } from "@/lib/query-keys";
+import { createTestQueryClient, renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   patchCompany: vi.fn(),
@@ -26,21 +26,18 @@ describe("company notes autosave failures", () => {
   it("updates saved notes across cached sections without replacing their collections", async () => {
     vi.useFakeTimers();
     mocks.patchCompany.mockResolvedValue({ notes: "Saved draft" });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
+    const queryClient = createTestQueryClient();
     for (const section of ["jobs", "people", "notes"]) {
       queryClient.setQueryData(queryKeys.companies.overview(7, section), {
         company: { id: 7, notes: "Original" },
         jobs: section === "jobs" ? [{ id: 42 }] : [],
       });
     }
-    render(
-      <QueryClientProvider client={queryClient}>
-        <CompanyNotesProvider>
-          <CompanyNotesTab companyId={7} note="Original" />
-        </CompanyNotesProvider>
-      </QueryClientProvider>
+    renderWithQueryClient(
+      <CompanyNotesProvider>
+        <CompanyNotesTab companyId={7} note="Original" />
+      </CompanyNotesProvider>,
+      queryClient
     );
     const editor = screen.getByRole("textbox");
     editor.innerText = "Saved draft";
@@ -59,16 +56,10 @@ describe("company notes autosave failures", () => {
   it("attempts a rejected draft once and never reports success", async () => {
     vi.useFakeTimers();
     mocks.patchCompany.mockRejectedValue(new Error("Notes unavailable"));
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <CompanyNotesProvider>
-          <CompanyNotesTab companyId={7} note="Original" />
-        </CompanyNotesProvider>
-      </QueryClientProvider>
+    renderWithQueryClient(
+      <CompanyNotesProvider>
+        <CompanyNotesTab companyId={7} note="Original" />
+      </CompanyNotesProvider>
     );
 
     const editor = screen.getByRole("textbox");

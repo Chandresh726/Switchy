@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { Button } from "@/components/ui/button";
 import { PLATFORM_COLORS } from "@/lib/constants";
 import { cn } from "@/lib/utils";
@@ -37,18 +38,13 @@ export function CompanyHeader({ company }: CompanyHeaderProps) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div className="flex items-center gap-4">
-        {company.logoUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={company.logoUrl}
-            alt={company.name}
-            className="h-14 w-14 rounded-lg bg-muted p-1.5 object-contain"
-          />
-        ) : (
-          <div className="flex h-14 w-14 items-center justify-center rounded-lg bg-muted text-xl font-semibold text-muted-foreground">
-            {company.name.charAt(0).toUpperCase()}
-          </div>
-        )}
+        <CompanyLogo
+          name={company.name}
+          logoUrl={company.logoUrl}
+          className="h-14 w-14 rounded-lg"
+          imageClassName="p-1.5"
+          fallbackClassName="text-xl font-semibold"
+        />
 
         <div>
           <h1 className="text-2xl font-semibold text-foreground">{company.name}</h1>

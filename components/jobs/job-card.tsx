@@ -5,6 +5,7 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { updateJob } from "@/lib/api/clients/jobs";
 import type { JobSummary } from "@/lib/api/contracts/jobs";
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MatchBadge } from "./match-badge";
@@ -114,18 +115,13 @@ export function JobCard({ job, currentTime }: JobCardProps) {
       <div className="flex items-start justify-between gap-4">
         <div className="flex min-w-0 items-start gap-3">
           {/* Company Logo */}
-          {job.company.logoUrl ? (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              src={job.company.logoUrl}
-              alt={job.company.name}
-              className="h-9 w-9 shrink-0 rounded bg-muted object-contain p-1"
-            />
-          ) : (
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-muted text-base font-medium text-muted-foreground">
-              {job.company.name.charAt(0).toUpperCase()}
-            </div>
-          )}
+          <CompanyLogo
+            name={job.company.name}
+            logoUrl={job.company.logoUrl}
+            className="h-9 w-9 shrink-0 rounded"
+            imageClassName="p-1"
+            fallbackClassName="text-base font-medium"
+          />
 
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">

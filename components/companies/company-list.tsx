@@ -26,6 +26,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -163,18 +164,13 @@ const CompanyCard = memo(function CompanyCard({
 
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-3">
-          {company.logoUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={company.logoUrl}
-              alt={company.name}
-              className="h-10 w-10 rounded bg-muted object-contain p-1"
-            />
-          ) : (
-            <div className="flex h-10 w-10 items-center justify-center rounded bg-muted text-lg font-medium text-muted-foreground">
-              {company.name.charAt(0).toUpperCase()}
-            </div>
-          )}
+          <CompanyLogo
+            name={company.name}
+            logoUrl={company.logoUrl}
+            className="h-10 w-10 rounded"
+            imageClassName="p-1"
+            fallbackClassName="text-lg font-medium"
+          />
           <div>
             <Link
               href={`/companies/${company.id}/jobs`}

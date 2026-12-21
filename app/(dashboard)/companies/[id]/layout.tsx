@@ -41,16 +41,27 @@ function CompanyLayoutContent({
     const queryClient = useQueryClient();
     const [matchSessionId, setMatchSessionId] = useState<string | null>(null);
     const [scrapeSessionId, setScrapeSessionId] = useState<string | null>(null);
-    useScrapeSession(scrapeSessionId, (progress) => {
-        setScrapeSessionId(null);
-        if (progress.status === "failed" || progress.status === "partial") toast.error("Job refresh finished with errors. See scrape history for details.");
-        else toast.success("Job refresh finished");
-    });
+    useScrapeSession(
+        scrapeSessionId,
+        (progress) => {
+            setScrapeSessionId(null);
+            if (progress.status === "failed" || progress.status === "partial") toast.error("Job refresh finished with errors. See scrape history for details.");
+            else toast.success("Job refresh finished");
+        },
+        (error) => {
+            setScrapeSessionId(null);
+            toast.error(getApiErrorMessage(error, "Failed to load scrape progress"));
+        }
+    );
     const { noteSaveIndicator } = useCompanyNotesContext();
 
     const companyId = Number(params.id);
     useMatchSession(matchSessionId, {
         onSettled: () => setMatchSessionId(null),
+        onPollError: (error) => {
+            setMatchSessionId(null);
+            toast.error(getApiErrorMessage(error, "Failed to load match progress"));
+        },
     });
     const activeTab = pathname?.startsWith(`/companies/${companyId}/people`)
         ? "people"
@@ -60,12 +71,50 @@ function CompanyLayoutContent({
                 ? "notes"
                 : "jobs";
 
-    const { data, error, isError, isLoading, refetch } = useQuery<CompanyOverviewResponse>({
+    const isValidCompanyId = Number.isInteger(companyId) && companyId > 0;
+    const sameCompanyCached = isValidCompanyId
+        ? queryClient
+            .getQueryCache()
+            .findAll({ queryKey: queryKeys.companies.overview(companyId) })
+            .flatMap((query) => {
+                const value = query.state.data as CompanyOverviewResponse | undefined;
+                if (!value || value.company.id !== companyId) return [];
+                return [{ key: query.queryKey, query, value, state: query.state }];
+            })
+            .sort((left, right) => right.state.dataUpdatedAt - left.state.dataUpdatedAt)
+        : [];
+    const latestSameCompanyOverview = sameCompanyCached[0];
+    const notesStaleTime = activeTab === "notes"
+        ? queryClient.defaultQueryOptions({
+            queryKey: queryKeys.companies.overview(companyId, "notes") as readonly unknown[],
+        }).staleTime
+        : undefined;
+    const notesSeedOverview = activeTab === "notes"
+        ? sameCompanyCached.find(({ key, query, state }) => {
+            if (
+                key[3] === "notes"
+                || state.status !== "success"
+                || state.isInvalidated
+                || state.dataUpdatedAt <= 0
+            ) {
+                return false;
+            }
+            const resolvedStaleTime = typeof notesStaleTime === "function"
+                ? notesStaleTime(query)
+                : notesStaleTime;
+            return !query.isStaleByTime(resolvedStaleTime);
+        })
+        : undefined;
+
+    const { data, error, isError, isLoading, isPlaceholderData, refetch } = useQuery<CompanyOverviewResponse>({
         queryKey: queryKeys.companies.overview(companyId, activeTab),
         queryFn: async () => {
             return getCompanyOverview(companyId, activeTab);
         },
-        enabled: Number.isInteger(companyId) && companyId > 0,
+        enabled: isValidCompanyId,
+        initialData: notesSeedOverview?.value,
+        initialDataUpdatedAt: notesSeedOverview?.state.dataUpdatedAt,
+        placeholderData: latestSameCompanyOverview?.value,
     });
 
     const refreshJobsMutation = useMutation({
@@ -157,7 +206,13 @@ function CompanyLayoutContent({
                     ) : null
                 }
             >
-                <CompanyOverviewContext value={data}>{children}</CompanyOverviewContext>
+                {isPlaceholderData ? (
+                    <div className="flex items-center justify-center py-12">
+                        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                    </div>
+                ) : (
+                    <CompanyOverviewContext value={data}>{children}</CompanyOverviewContext>
+                )}
             </CompanyLayoutClient>
         </div>
     );

@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus, Sparkles, X, Zap } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Loader2, Plus, X, Zap } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { applyResumeSection, createSkill, deleteSkill, getSkills } from "@/lib/api/clients/profile";
+import { applyResumeSection, createSkill, deleteSkill } from "@/lib/api/clients/profile";
 import type { Skill } from "@/lib/api/contracts/profile";
 import { getApiErrorMessage } from "@/lib/api/error-presentation";
 import type {
@@ -29,11 +29,12 @@ import type {
 import { cacheOwnership, queryKeys } from "@/lib/query-keys";
 
 import { ProfileSectionState } from "./profile-section-state";
-import { ResumeReviewActions } from "./resume-review-actions";
+import { ResumeReviewActions, ResumeReviewBanner } from "./resume-review-actions";
 import { useResumeSectionReview } from "./use-resume-section-review";
 
 interface SkillsEditorProps {
   profileId: number | null;
+  items: Skill[];
   resumeReview?: {
     key: number;
     review: ResumeSectionReview<ResumeSkillInput>;
@@ -56,6 +57,7 @@ const SKILL_CATEGORIES = [
 
 export function SkillsEditor({
   profileId,
+  items: skills,
   resumeReview,
   onReviewResolved,
 }: SkillsEditorProps) {
@@ -63,21 +65,6 @@ export function SkillsEditor({
   const [newSkill, setNewSkill] = useState({
     name: "",
     category: "other",
-  });
-
-  const {
-    data: skills = [],
-    error,
-    isError,
-    isLoading,
-    refetch,
-  } = useQuery<Skill[]>({
-    queryKey: queryKeys.profile.skills(profileId),
-    queryFn: async () => {
-      if (!profileId) return [];
-      return getSkills(profileId);
-    },
-    enabled: !!profileId,
   });
 
   const addMutation = useMutation({
@@ -123,8 +110,8 @@ export function SkillsEditor({
 
   return (
     <ProfileSectionState
-      profileId={profileId} isLoading={isLoading} isError={isError} error={error}
-      onRetry={() => void refetch()} missingMessage="Save your basic information first to add skills." errorMessage="Skills could not be loaded."
+      profileId={profileId}
+      missingMessage="Save your basic information first to add skills."
     >
       <Card className="border-border bg-card">
         <CardHeader>
@@ -142,38 +129,28 @@ export function SkillsEditor({
         </CardHeader>
         <Separator />
         <CardContent className="space-y-6">
-          {pendingChanges.length > 0 ? (
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                <span className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
-                  Resume changes to review
+          <ResumeReviewBanner count={pendingChanges.length} className="flex flex-wrap gap-2">
+            {pendingChanges.map((change) => (
+              <Badge
+                key={change.key}
+                variant="outline"
+                className="border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+              >
+                {change.value.name}
+                <span className="ml-1 text-[10px] uppercase">
+                  {change.kind === "add" ? "New" : "Update"}
                 </span>
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {pendingChanges.map((change) => (
-                  <Badge
-                    key={change.key}
-                    variant="outline"
-                    className="border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                  >
-                    {change.value.name}
-                    <span className="ml-1 text-[10px] uppercase">
-                      {change.kind === "add" ? "New" : "Update"}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Ignore ${change.value.name}`}
-                      onClick={() => removePendingChange(change.key)}
-                      className="ml-1 rounded p-0.5 hover:bg-emerald-500/20"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </Badge>
-                ))}
-              </div>
-            </div>
-          ) : null}
+                <button
+                  type="button"
+                  aria-label={`Ignore ${change.value.name}`}
+                  onClick={() => removePendingChange(change.key)}
+                  className="ml-1 rounded p-0.5 hover:bg-emerald-500/20"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </Badge>
+            ))}
+          </ResumeReviewBanner>
 
           <form onSubmit={handleAddSkill} className="flex gap-2">
             <Input

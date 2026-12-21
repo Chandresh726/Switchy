@@ -76,7 +76,6 @@ function parseFiltersFromSearchParams(searchParams: URLSearchParams): Partial<Fi
 
   const search = searchParams.get("search");
   const status = searchParams.get("status");
-  const companyId = searchParams.get("companyId");
   const companyIds = searchParams.get("companyIds");
   const locationType = searchParams.get("locationType");
   const employmentType = searchParams.get("employmentType");
@@ -92,10 +91,7 @@ function parseFiltersFromSearchParams(searchParams: URLSearchParams): Partial<Fi
   if (status && isJobStatus(status)) {
     filters.status = status;
   }
-  // Handle both companyId (legacy) and companyIds (preferred)
-  if (companyId) {
-    filters.companyIds = [companyId];
-  } else if (companyIds) {
+  if (companyIds) {
     filters.companyIds = companyIds.split(",").filter(Boolean);
   }
   if (locationType) filters.locationType = locationType.split(",").filter(Boolean);
@@ -344,7 +340,6 @@ export function JobList() {
   const { data, dataUpdatedAt, error, isError, isLoading, isFetching, refetch } = useQuery<JobsResponse>({
     queryKey: queryKeys.jobs.list(queryParams),
     refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
     queryFn: async ({ signal }) => {
       return getJobs(queryParams, signal);
     },

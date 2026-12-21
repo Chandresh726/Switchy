@@ -27,8 +27,8 @@ import {
 } from "../client";
 
 const providerPath = (id: string) => serializePathParam(ProviderRouteParamsSchema, { id });
-export type ProviderModelsQueryInput = Partial<z.output<typeof providerModelsQuerySchema>>;
-export type LocalCLIStatusProvider = z.output<typeof localCLIStatusQuerySchema>["provider"];
+type ProviderModelsQueryInput = Partial<z.output<typeof providerModelsQuerySchema>>;
+type LocalCLIStatusProvider = z.output<typeof localCLIStatusQuerySchema>["provider"];
 
 export const getProviders = () => apiGet(
   "/api/providers",

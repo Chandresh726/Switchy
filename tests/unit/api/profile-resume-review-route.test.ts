@@ -1,15 +1,12 @@
-import type { NextRequest } from "next/server";
-
 import { describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   applyResumeSection: vi.fn(),
 }));
 
-vi.mock("@/lib/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api")>()),
-  assertAppRequest: vi.fn(),
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: vi.fn() }));
 
 vi.mock("@/lib/application/profile-service", () => ({
   applyResumeSection: mocks.applyResumeSection,
@@ -35,18 +32,9 @@ describe("profile resume review route", () => {
       ],
     };
 
-    const response = await POST(new Request(
-      "http://localhost/api/profile/resume-review",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: "http://localhost",
-          "x-switchy-request": "true",
-        },
-        body: JSON.stringify(body),
-      }
-    ) as NextRequest);
+    const response = await POST(
+      createAuthenticatedRequest("/api/profile/resume-review", { method: "POST", body })
+    );
 
     expect(response.status).toBe(200);
     expect(mocks.applyResumeSection).toHaveBeenCalledWith(body);

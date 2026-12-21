@@ -62,6 +62,20 @@ export function appendQuery(input: string, query: string): string {
   return query ? `${input}?${query}` : input;
 }
 
+async function parseResponseJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    throw new APIClientError(
+      "The server returned an invalid response",
+      response.status,
+      "invalid_response",
+      undefined,
+      response.headers.get("x-request-id") ?? undefined
+    );
+  }
+}
+
 export async function apiRequest<TSchema extends z.ZodType>(
   input: string,
   init: RequestInit,
@@ -72,7 +86,7 @@ export async function apiRequest<TSchema extends z.ZodType>(
   if (!response.ok) {
     throw await parseErrorResponse(response, fallbackErrorMessage);
   }
-  const payload: unknown = await response.json();
+  const payload = await parseResponseJson(response);
   const parsed = responseSchema.safeParse(payload);
   if (!parsed.success) {
     throw new APIClientError(
@@ -98,18 +112,7 @@ export async function apiRequestAcceptingStatuses<TSchema extends z.ZodType>(
     throw await parseErrorResponse(response, fallbackErrorMessage);
   }
 
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new APIClientError(
-      "The server returned an invalid response",
-      response.status,
-      "invalid_response",
-      undefined,
-      response.headers.get("x-request-id") ?? undefined
-    );
-  }
+  const payload = await parseResponseJson(response);
 
   const parsed = responseSchema.safeParse(payload);
   if (parsed.success) return parsed.data;

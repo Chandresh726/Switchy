@@ -8,9 +8,7 @@ const mocks = vi.hoisted(() => ({
   getWritingHistoryPage: vi.fn(),
 }));
 
-vi.mock("@/lib/api", () => ({
-  assertAppRequest: mocks.assertAppRequest,
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: mocks.assertAppRequest }));
 
 vi.mock("@/lib/ai/observability", () => ({
   clearWritingHistory: mocks.clearWritingHistory,

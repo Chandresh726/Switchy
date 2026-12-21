@@ -1,25 +1,18 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { createAIRunRepository } from "@/lib/ai/runtime/run-repository";
 import { aiRunAttempts, aiRuns, aiWorkItems, settings } from "@/lib/db/schema";
 import { migrateLocalDatabase } from "@/lib/db/migrations";
 import { createMigrationsThrough } from "@test/helpers/migrations";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 
 const harness = createSqliteTestHarness("switchy-ai-runs-");
-const temporaryDirectories: string[] = [];
-
-afterEach(() => {
-  for (const directory of temporaryDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
+const tempDirs = createTempDirectoryTracker("switchy-fresh-home-");
 
 function snapshot() {
   return {
@@ -43,9 +36,7 @@ function createRunInput() {
 }
 
 function createLegacyMigrationsFolder(): string {
-  const destination = createMigrationsThrough(14, "switchy-legacy-migrations-");
-  temporaryDirectories.push(destination);
-  return destination;
+  return tempDirs.track(createMigrationsThrough(14, "switchy-legacy-migrations-"));
 }
 
 describe("AI run migration and repository", () => {
@@ -275,8 +266,7 @@ describe("AI run migration and repository", () => {
   });
 
   it("bootstraps the real Switchy database path under an isolated HOME", () => {
-    const home = mkdtempSync(join(tmpdir(), "switchy-fresh-home-"));
-    temporaryDirectories.push(home);
+    const home = tempDirs.createSync();
     const projectRoot = process.cwd();
     const environment: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
     delete environment.SWITCHY_HOME;

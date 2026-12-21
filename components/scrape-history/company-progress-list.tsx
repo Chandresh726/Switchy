@@ -18,6 +18,7 @@ import {
   StatusPill,
   StatusRail,
 } from "@/components/history/shared/session-primitives";
+import { CompanyLogo } from "@/components/companies/company-logo";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { formatDateTime, formatDurationMs } from "@/lib/utils/format";
@@ -233,18 +234,13 @@ function CompanyProgressRow({ progress }: { progress: CompanyProgress }) {
       <div className="py-4 pl-5 pr-4 sm:pl-6 sm:pr-5">
         <div className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 items-center gap-3">
-            {logoUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={logoUrl}
-                alt={companyName}
-                className="h-10 w-10 shrink-0 rounded-md bg-muted object-contain p-1.5"
-              />
-            ) : (
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-muted text-sm font-semibold text-muted-foreground">
-                {companyName.charAt(0).toUpperCase()}
-              </div>
-            )}
+            <CompanyLogo
+              name={companyName}
+              logoUrl={logoUrl}
+              className="h-10 w-10 shrink-0 rounded-md"
+              imageClassName="p-1.5"
+              fallbackClassName="text-sm font-semibold"
+            />
 
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-2">

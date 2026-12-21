@@ -9,7 +9,6 @@ import {
   matchLogs,
   matchSessionJobs,
   matchSessions,
-  scrapeMatchOutbox,
   scrapingLogs,
   type AIWorkItem,
 } from "@/lib/db/schema";
@@ -184,6 +183,8 @@ function settleUnfinishedTerminalPipeline(
   )).run();
 }
 
+const MATCH_SESSION_JOB_INSERT_CHUNK_SIZE = 50;
+
 function insertPipelineJobs(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   sessionId: string,
@@ -196,12 +197,14 @@ function insertPipelineJobs(
       .where(inArray(jobs.id, chunk)).all().map((row) => row.id));
   }
   if (existingJobIds.length === 0) return;
-  tx.insert(matchSessionJobs).values(existingJobIds.map((jobId) => ({
-    sessionId,
-    jobId,
-    createdAt: now,
-    updatedAt: now,
-  }))).onConflictDoNothing().run();
+  for (const chunk of chunkSqliteParameters(existingJobIds, MATCH_SESSION_JOB_INSERT_CHUNK_SIZE)) {
+    tx.insert(matchSessionJobs).values(chunk.map((jobId) => ({
+      sessionId,
+      jobId,
+      createdAt: now,
+      updatedAt: now,
+    }))).onConflictDoNothing().run();
+  }
 }
 
 export function enqueueMatchWork(
@@ -567,10 +570,8 @@ export class DrizzleAIWorkStore implements AIWorkStore {
         .from(matchSessions)
         .leftJoin(aiWorkItems, and(eq(aiWorkItems.matchSessionId, matchSessions.id),
           eq(aiWorkItems.workType, "match_jobs"), inArray(aiWorkItems.status, ["queued", "running"])))
-        .leftJoin(scrapeMatchOutbox, and(eq(scrapeMatchOutbox.id, matchSessions.id),
-          inArray(scrapeMatchOutbox.status, ["pending", "running"])))
         .where(and(inArray(matchSessions.status, ["queued", "in_progress"]),
-          isNull(aiWorkItems.id), isNull(scrapeMatchOutbox.id))).all();
+          isNull(aiWorkItems.id))).all();
       for (const session of orphaned) {
         const checkpoint = summarizeCheckpoints(tx.select({ jobId: matchLogs.jobId, status: matchLogs.status })
           .from(matchLogs).where(eq(matchLogs.sessionId, session.id)).all());

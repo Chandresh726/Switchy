@@ -18,7 +18,6 @@ import {
 } from "@/lib/ai/providers/provider-service";
 import { aiProviders, settings } from "@/lib/db/schema";
 import { migrateLocalDatabase } from "@/lib/db/migrations";
-import { removeDeprecatedMatchingPreferenceSettings } from "@/lib/settings/settings-service";
 import { createMigrationsThrough } from "@test/helpers/migrations";
 import { createSqliteTestHarness } from "@test/helpers/sqlite-test-database";
 
@@ -175,21 +174,6 @@ describe("local CLI provider records", () => {
     expect(saved.get("matcher_fallback_model")).toBe("");
     expect(saved.get("matcher_fallback_reasoning_effort")).toBe("");
     expect(saved.get("job_analysis_fallback_provider_id")).toBe("another-provider");
-  });
-
-  it("removes obsolete active matching preferences while preserving other settings", async () => {
-    const { database } = harness.createDatabase();
-    database.insert(settings).values([
-      { key: "matcher_accepted_location_types", value: '["remote"]' },
-      { key: "matcher_accepted_employment_types", value: '["full-time"]' },
-      { key: "matcher_model", value: "kept-model" },
-    ]).run();
-
-    await removeDeprecatedMatchingPreferenceSettings(database);
-
-    expect(database.select().from(settings).all()).toEqual([
-      expect.objectContaining({ key: "matcher_model", value: "kept-model" }),
-    ]);
   });
 
   it("migrates legacy random CLI records and feature references to built-in IDs", async () => {

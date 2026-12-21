@@ -4,36 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   assertAppRequest: vi.fn(),
-  handleApiError: vi.fn((error: unknown) => {
-    if (error instanceof Error && error.name === "ValidationError") {
-      const validationError = error as Error & { code?: string; statusCode?: number };
-      return Response.json(
-        { error: validationError.message, code: validationError.code },
-        { status: validationError.statusCode ?? 400 }
-      );
-    }
-
-    return Response.json({ error: "An unexpected error occurred", code: "internal_error" }, { status: 500 });
-  }),
   importPeopleCsv: vi.fn(),
-  ValidationError: class ValidationError extends Error {
-    readonly code: string;
-    readonly statusCode: number;
-
-    constructor(message: string, code = "validation_error", statusCode = 400) {
-      super(message);
-      this.name = "ValidationError";
-      this.code = code;
-      this.statusCode = statusCode;
-    }
-  },
 }));
 
-vi.mock("@/lib/api", () => ({
-  assertAppRequest: mocks.assertAppRequest,
-  handleApiError: mocks.handleApiError,
-  ValidationError: mocks.ValidationError,
-}));
+vi.mock("@/lib/api/request-guard", () => ({ assertAppRequest: mocks.assertAppRequest }));
 
 vi.mock("@/lib/people/sync", () => ({
   importPeopleCsv: mocks.importPeopleCsv,
@@ -106,7 +80,11 @@ describe("people import route", () => {
     const body = await response.json();
 
     expect(response.status).toBe(400);
-    expect(body).toEqual({ error: "Only CSV files are supported", code: "validation_error" });
+    expect(body).toEqual({
+      error: "Only CSV files are supported",
+      code: "validation_error",
+      requestId: response.headers.get("x-request-id"),
+    });
     expect(mocks.importPeopleCsv).not.toHaveBeenCalled();
   });
 });

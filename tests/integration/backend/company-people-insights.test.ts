@@ -11,15 +11,13 @@ const harness = createSqliteTestHarness("switchy-company-people-insights-");
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.doUnmock("@/lib/db");
   vi.doUnmock("@/lib/ai/matcher/presentation");
   vi.resetModules();
 });
 
 describe("company and people insights", () => {
   it("exposes existing people facts and truthful company job aggregates", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue(null),
@@ -165,8 +163,7 @@ describe("company and people insights", () => {
   });
 
   it("returns authoritative top matches beyond the newest 50 display jobs", async () => {
-    const { database } = harness.createDatabase();
-    vi.doMock("@/lib/db", () => ({ db: database }));
+    const { database } = harness.createMockedDatabase();
     vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
       ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
       getCurrentMatchContext: vi.fn().mockResolvedValue(null),
@@ -205,5 +202,56 @@ describe("company and people insights", () => {
       matchScore: 96,
     });
     expect(body.stats.highMatchJobs).toBe(2);
+  });
+
+  it("excludes archived and rejected jobs from company topMatches and highMatchJobs", async () => {
+    const { database } = harness.createMockedDatabase();
+    vi.doMock("@/lib/ai/matcher/presentation", async (importOriginal) => ({
+      ...await importOriginal<typeof import("@/lib/ai/matcher/presentation")>(),
+      getCurrentMatchContext: vi.fn().mockResolvedValue(null),
+    }));
+    const { GET } = await import("@/app/api/companies/[id]/overview/route");
+    const company = database.insert(companies).values({
+      name: "Apollo fixture",
+      careersUrl: "https://jobs.ashbyhq.com/apollo",
+    }).returning().get();
+    const [openMatch] = insertJobsWithMatches(database, [
+      {
+        companyId: company.id,
+        title: "Active Senior Engineer",
+        url: "https://jobs.ashbyhq.com/apollo/active",
+        status: "new",
+        matchScore: 82,
+      },
+      {
+        companyId: company.id,
+        title: "Archived Senior Engineer",
+        url: "https://jobs.ashbyhq.com/apollo/archived",
+        status: "archived",
+        matchScore: 95,
+      },
+      {
+        companyId: company.id,
+        title: "Rejected Staff Engineer",
+        url: "https://jobs.ashbyhq.com/apollo/rejected",
+        status: "rejected",
+        matchScore: 91,
+      },
+    ]);
+
+    const response = await GET(
+      new Request(`http://localhost/api/companies/${company.id}/overview`) as NextRequest,
+      { params: Promise.resolve({ id: String(company.id) }) }
+    );
+    const body = await response.json();
+
+    expect(body.stats.openJobs).toBe(1);
+    expect(body.stats.highMatchJobs).toBe(1);
+    expect(body.topMatches).toHaveLength(1);
+    expect(body.topMatches[0]).toMatchObject({
+      id: openMatch.id,
+      title: "Active Senior Engineer",
+      matchScore: 82,
+    });
   });
 });

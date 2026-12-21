@@ -1,6 +1,6 @@
-import type { NextRequest } from "next/server";
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedRequest } from "@test/helpers/api-requests";
 
 const mocks = vi.hoisted(() => ({
   deleteGeneratedContent: vi.fn(),
@@ -21,13 +21,7 @@ describe("DELETE /api/ai/content/[id]", () => {
   });
 
   it("returns 404 when generated content does not exist", async () => {
-    const request = new Request("http://localhost/api/ai/content/99", {
-      method: "DELETE",
-      headers: {
-        origin: "http://localhost",
-        "x-switchy-request": "true",
-      },
-    }) as NextRequest;
+    const request = createAuthenticatedRequest("/api/ai/content/99", { method: "DELETE" });
 
     const response = await DELETE(request, {
       params: Promise.resolve({ id: "99" }),

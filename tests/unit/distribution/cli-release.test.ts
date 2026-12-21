@@ -100,6 +100,17 @@ describe("Switchy CLI release handling", () => {
     });
 
     expect(manifest.version).toBe("1.0.2");
+    const beta = parseReleaseManifest({
+      ...manifest,
+      version: "1.4.0-beta.1",
+      artifacts: {
+        "win32-x64": {
+          ...manifest.artifacts["darwin-arm64"],
+          file: "switchy-1.4.0-beta.1-win32-x64.tar.gz",
+        },
+      },
+    });
+    expect(beta.version).toBe("1.4.0-beta.1");
     expect(() => parseReleaseManifest({
       ...manifest,
       artifacts: {

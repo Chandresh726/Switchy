@@ -22,6 +22,7 @@ import {
 import { ResumeParserSection } from "@/components/settings/resume-parser-section";
 import { ScraperSettings } from "@/components/settings/scraper-settings";
 import { SystemInfo } from "@/components/settings/system-info";
+import { useLifecycleStatus } from "@/components/settings/use-lifecycle-status";
 import { useModelReconciliation } from "@/components/settings/use-model-reconciliation";
 import { useSettingsAutosave } from "@/components/settings/use-settings-autosave";
 import { useSettingsProviders } from "@/components/settings/use-settings-providers";
@@ -57,16 +58,18 @@ const DEFAULT_SCRAPER_MAX_PARALLEL_SCRAPES = SCRAPER_SETTINGS.maxParallelScrapes
 const DEFAULT_SCRAPER_HISTORY_RETENTION_DAYS = SCRAPER_SETTINGS.historyRetentionDays.defaultValue;
 const DEFAULT_SCRAPER_STALE_JOB_ARCHIVE_DAYS = SCRAPER_SETTINGS.staleJobArchiveDays.defaultValue;
 
-function clampScraperParallelScrapes(value: number): number {
-  return Math.min(SCRAPER_SETTINGS.maxParallelScrapes.maximum, Math.max(SCRAPER_SETTINGS.maxParallelScrapes.minimum, value));
-}
+type BoundedScraperSettingKey = {
+  [K in keyof typeof SCRAPER_SETTINGS]: (typeof SCRAPER_SETTINGS)[K] extends {
+    minimum: number;
+    maximum: number;
+  }
+    ? K
+    : never;
+}[keyof typeof SCRAPER_SETTINGS];
 
-function clampScraperHistoryRetentionDays(value: number): number {
-  return Math.min(SCRAPER_SETTINGS.historyRetentionDays.maximum, Math.max(SCRAPER_SETTINGS.historyRetentionDays.minimum, value));
-}
-
-function clampScraperStaleJobArchiveDays(value: number): number {
-  return Math.min(SCRAPER_SETTINGS.staleJobArchiveDays.maximum, Math.max(SCRAPER_SETTINGS.staleJobArchiveDays.minimum, value));
+function clampScraperSetting(key: BoundedScraperSettingKey, value: number): number {
+  const { minimum, maximum } = SCRAPER_SETTINGS[key];
+  return Math.min(maximum, Math.max(minimum, value));
 }
 
 function hasEdits(edits: object): boolean {
@@ -127,7 +130,7 @@ function SettingsHeader() {
   );
 }
 
-function SettingsContent() {
+export default function SettingsPage() {
   const queryClient = useQueryClient();
   const router = useRouter();
 
@@ -146,18 +149,12 @@ function SettingsContent() {
 
   const settings = settingsQuery.data;
   const { providersQuery, providers, providerModelsById, refreshProviderModels, saveCLIExecutablePaths, addProviderMutation, deleteProviderMutation, updateProviderApiKeyMutation, updateProviderMutation } = useSettingsProviders();
-  const readinessQuery = useQuery({
-    queryKey: queryKeys.runtime.readiness(),
-    queryFn: getReadiness,
-    refetchInterval: 15_000,
-  });
-  const runtimeHealthQuery = useQuery({
-    queryKey: queryKeys.runtime.diagnostics(),
-    queryFn: getRuntimeHealth,
-    refetchInterval: 15_000,
-  });
 
   const isInitialLoading = settingsQuery.isLoading || providersQuery.isLoading;
+  useLifecycleStatus({
+    poll: true,
+    enabled: !isInitialLoading && !settingsQuery.isError && !providersQuery.isError,
+  });
 
   const featureModels = useMemo(
     () => ({
@@ -247,7 +244,8 @@ function SettingsContent() {
         (settings?.scheduler_cron || "0 */6 * * *"),
       maxParallelScrapes:
         scraperLocalEdits.maxParallelScrapes ??
-        clampScraperParallelScrapes(
+        clampScraperSetting(
+          "maxParallelScrapes",
           parseInt(
             settings?.scraper_max_parallel_scrapes ||
               String(DEFAULT_SCRAPER_MAX_PARALLEL_SCRAPES),
@@ -259,7 +257,8 @@ function SettingsContent() {
         (settings?.scraper_keep_device_awake !== "false"),
       historyRetentionDays:
         scraperLocalEdits.historyRetentionDays ??
-        clampScraperHistoryRetentionDays(
+        clampScraperSetting(
+          "historyRetentionDays",
           parseInt(
             settings?.scraper_history_retention_days ||
               String(DEFAULT_SCRAPER_HISTORY_RETENTION_DAYS),
@@ -268,7 +267,8 @@ function SettingsContent() {
         ),
       staleJobArchiveDays:
         scraperLocalEdits.staleJobArchiveDays ??
-        clampScraperStaleJobArchiveDays(
+        clampScraperSetting(
+          "staleJobArchiveDays",
           parseInt(
             settings?.scraper_stale_job_archive_days ||
               String(DEFAULT_SCRAPER_STALE_JOB_ARCHIVE_DAYS),
@@ -373,98 +373,50 @@ function SettingsContent() {
       jobAnalysisReasoningEffort: defaultReasoningEffort,
     }));
   };
-  const setJobAnalysisReasoningEffort = (value: ReasoningEffort) =>
-    setMatcherLocalEdits((previous) => ({
-      ...previous,
-      jobAnalysisReasoningEffort: value,
-    }));
+  const patchMatcher = (updates: Partial<MatcherLocalEdits>) => setMatcherLocalEdits((prev) => ({ ...prev, ...updates }));
+  const patchScraper = (updates: Partial<ScraperLocalEdits>) => setScraperLocalEdits((prev) => ({ ...prev, ...updates }));
   const setMatcherModel = (value: string) => {
     const defaultReasoningEffort = resolveReasoningSelection({
       providerWasEdited: true,
       model: matcherModelsState.models.find((model) => model.modelId === value),
     });
-    setMatcherLocalEdits((previous) => ({
-      ...previous,
-      matcherModel: value,
-      matcherReasoningEffort: defaultReasoningEffort,
-    }));
+    patchMatcher({ matcherModel: value, matcherReasoningEffort: defaultReasoningEffort });
   };
-  const setMatcherReasoningEffort = (value: ReasoningEffort) => setMatcherLocalEdits(prev => ({ ...prev, matcherReasoningEffort: value }));
-  const setAutoMatchAfterScrape = (value: boolean) =>
-    setMatcherLocalEdits((prev) => ({ ...prev, autoMatchAfterScrape: value }));
-  const setBatchSize = (value: number) => setMatcherLocalEdits(prev => ({ ...prev, batchSize: value }));
-  const setMaxRetries = (value: number) => setMatcherLocalEdits(prev => ({ ...prev, maxRetries: value }));
-  const setConcurrencyLimit = (value: number) => setMatcherLocalEdits(prev => ({ ...prev, concurrencyLimit: value }));
-  const setTimeoutMs = (value: number) => setMatcherLocalEdits(prev => ({ ...prev, timeoutMs: value }));
 
   // Auto-save setters for Resume Parser (independent from Matcher)
   const setResumeParserModel = (value: string) =>
-    setResumeParserLocalEdits((previous) => {
-      const defaultReasoningEffort = resolveReasoningSelection({
+    setResumeParserLocalEdits((previous) => ({
+      ...previous,
+      resumeParserModel: value,
+      resumeParserReasoningEffort: resolveReasoningSelection({
         providerWasEdited: true,
         model: resumeParserModelsState.models.find((model) => model.modelId === value),
-      });
-      return {
-        ...previous,
-        resumeParserModel: value,
-        resumeParserReasoningEffort: defaultReasoningEffort,
-      };
-    });
-  const setResumeParserReasoningEffort = (value: ReasoningEffort) =>
-    setResumeParserLocalEdits(prev => ({ ...prev, resumeParserReasoningEffort: value }));
-  const setSchedulerCron = (value: string) =>
-    setScraperLocalEdits((prev) => ({ ...prev, schedulerCron: value }));
-  const setMaxParallelScrapes = (value: number) =>
-    setScraperLocalEdits((prev) => ({ ...prev, maxParallelScrapes: clampScraperParallelScrapes(value) }));
-  const setKeepDeviceAwake = (value: boolean) =>
-    setPowerLocalEdits((prev) => ({ ...prev, keepDeviceAwake: value }));
-  const setHistoryRetentionDays = (value: number) =>
-    setScraperLocalEdits((prev) => ({
-      ...prev,
-      historyRetentionDays: clampScraperHistoryRetentionDays(value),
+      }),
     }));
-  const setStaleJobArchiveDays = (value: number) =>
-    setScraperLocalEdits((prev) => ({
-      ...prev,
-      staleJobArchiveDays: clampScraperStaleJobArchiveDays(value),
-    }));
-  const setFilterCountry = (value: string) =>
-    setScraperLocalEdits((prev) => ({ ...prev, filterCountry: value }));
-  const setFilterCity = (value: string) =>
-    setScraperLocalEdits((prev) => ({ ...prev, filterCity: value }));
-  const setFilterTitleKeywords = (value: string[]) =>
-    setScraperLocalEdits((prev) => ({ ...prev, filterTitleKeywords: value }));
 
-  // AI Writing settings handler
-  const handleAIWritingSettingsChange = (updates: Partial<AIWritingSettings>) => {
-    setAIWritingLocalEdits((prev) => ({ ...prev, ...updates }));
-  };
-
-  const clearJobsMutation = useMutation({
-    mutationFn: () => clearJobs(),
-    onSuccess: () => {
-      void cacheOwnership.clearJobs(queryClient);
-      toast.success("Jobs deleted successfully");
+  const clearDataMutation = useMutation({
+    mutationFn: async (target: "jobs" | "match" | "ai") => {
+      if (target === "jobs") { await clearJobs(); return "Jobs deleted successfully"; }
+      if (target === "match") { await clearJobMatchData(); return "Match data cleared successfully"; }
+      return (await clearAllAIContent()).message || "AI generated content deleted successfully";
     },
-    onError: (error) => toast.error(getApiErrorMessage(error, "Failed to delete jobs")),
-  });
-
-  const clearMatchDataMutation = useMutation({
-    mutationFn: clearJobMatchData,
-    onSuccess: () => {
-      void cacheOwnership.clearMatchData(queryClient);
-      toast.success("Match data cleared successfully");
+    onSuccess: (message, target) => {
+      const invalidate = target === "jobs"
+        ? cacheOwnership.clearJobs
+        : target === "match"
+          ? cacheOwnership.clearMatchData
+          : cacheOwnership.clearAIContent;
+      void invalidate(queryClient);
+      toast.success(message);
     },
-    onError: (error) => toast.error(getApiErrorMessage(error, "Failed to clear match data")),
-  });
-
-  const clearAIContentMutation = useMutation({
-    mutationFn: clearAllAIContent,
-    onSuccess: (data) => {
-      void cacheOwnership.clearAIContent(queryClient);
-      toast.success(data.message || "AI generated content deleted successfully");
-    },
-    onError: (error) => toast.error(getApiErrorMessage(error, "Failed to delete AI generated content")),
+    onError: (error, target) => toast.error(getApiErrorMessage(
+      error,
+      target === "jobs"
+        ? "Failed to delete jobs"
+        : target === "match"
+          ? "Failed to clear match data"
+          : "Failed to delete AI generated content"
+    )),
   });
 
   const schedulerEnabledMutation = useMutation<Settings, Error, boolean, { previousEnabled: boolean }>({
@@ -707,6 +659,10 @@ function SettingsContent() {
       setMatchSessionId(null);
       void queryClient.invalidateQueries({ queryKey: queryKeys.runtime.unmatchedJobs() });
     },
+    onPollError: (error) => {
+      setMatchSessionId(null);
+      toast.error(getApiErrorMessage(error, "Failed to load match progress"));
+    },
   });
 
   if (isInitialLoading) {
@@ -739,18 +695,11 @@ function SettingsContent() {
 
           <AIProvidersManager
             providers={providers}
-            onAddProvider={async (input) => {
-              await addProviderMutation.mutateAsync(input);
-            }}
-            onDeleteProvider={async (id) => {
-              await deleteProviderMutation.mutateAsync(id);
-            }}
+            onAddProvider={async (input) => { await addProviderMutation.mutateAsync(input); }}
+            onDeleteProvider={async (id) => { await deleteProviderMutation.mutateAsync(id); }}
             onUpdateProvider={async (id, input) => {
               if (Object.keys(input).length === 1 && "apiKey" in input) {
-                await updateProviderApiKeyMutation.mutateAsync({
-                  id,
-                  apiKey: input.apiKey,
-                });
+                await updateProviderApiKeyMutation.mutateAsync({ id, apiKey: input.apiKey });
                 return;
               }
               await updateProviderMutation.mutateAsync({ id, input });
@@ -795,42 +744,33 @@ function SettingsContent() {
             jobAnalysisModel={jobAnalysisModel}
             onJobAnalysisModelChange={setJobAnalysisModel}
             jobAnalysisReasoningEffort={jobAnalysisReasoningEffort}
-            onJobAnalysisReasoningEffortChange={setJobAnalysisReasoningEffort}
+            onJobAnalysisReasoningEffortChange={(jobAnalysisReasoningEffort) => patchMatcher({ jobAnalysisReasoningEffort })}
             models={matcherModelsState.models}
             modelsLoading={matcherModelsState.loading}
             modelsError={matcherModelsState.error}
             modelsStale={matcherModelsState.isStale}
             matcherProviderId={matcherProviderId}
-            onMatcherProviderIdChange={(id) => {
-              setMatcherLocalEdits((prev) => ({ 
-                ...prev, 
-                matcherProviderId: id,
-                matcherModel: undefined,
-                matcherReasoningEffort: undefined,
-              }));
-            }}
+            onMatcherProviderIdChange={(matcherProviderId) => patchMatcher({ matcherProviderId, matcherModel: undefined, matcherReasoningEffort: undefined })}
             matcherModel={matcherModel}
             onMatcherModelChange={setMatcherModel}
             matcherReasoningEffort={matcherReasoningEffort}
-            onMatcherReasoningEffortChange={setMatcherReasoningEffort}
+            onMatcherReasoningEffortChange={(matcherReasoningEffort) => patchMatcher({ matcherReasoningEffort })}
             autoMatchAfterScrape={autoMatchAfterScrape}
-            onAutoMatchAfterScrapeChange={setAutoMatchAfterScrape}
+            onAutoMatchAfterScrapeChange={(autoMatchAfterScrape) => patchMatcher({ autoMatchAfterScrape })}
             batchSize={batchSize}
-            onBatchSizeChange={setBatchSize}
+            onBatchSizeChange={(batchSize) => patchMatcher({ batchSize })}
             maxRetries={maxRetries}
-            onMaxRetriesChange={setMaxRetries}
+            onMaxRetriesChange={(maxRetries) => patchMatcher({ maxRetries })}
             concurrencyLimit={concurrencyLimit}
-            onConcurrencyLimitChange={setConcurrencyLimit}
+            onConcurrencyLimitChange={(concurrencyLimit) => patchMatcher({ concurrencyLimit })}
             timeoutMs={timeoutMs}
-            onTimeoutMsChange={setTimeoutMs}
+            onTimeoutMsChange={(timeoutMs) => patchMatcher({ timeoutMs })}
             onMatchUnmatched={(days) => matchUnmatchedMutation.mutate(days)}
             isMatching={matchUnmatchedMutation.isPending || matchSessionId !== null}
             matchProgress={matchProgress ?? undefined}
             unmatchedWindowDays={unmatchedWindowDays}
             onUnmatchedWindowDaysChange={setUnmatchedWindowDays}
-            onUnmatchedWindowOpen={() => {
-              void refetchUnmatchedCount();
-            }}
+            onUnmatchedWindowOpen={() => void refetchUnmatchedCount()}
             unmatchedCount={unmatchedData?.count ?? 0}
             unmatchedCountLoading={
               unmatchedCountLoading || debouncedUnmatchedWindowDays !== unmatchedWindowDays
@@ -845,14 +785,7 @@ function SettingsContent() {
             modelsError={aiWritingModelsState.error}
             modelsStale={aiWritingModelsState.isStale}
             aiWritingProviderId={aiWritingProviderId}
-            onAIWritingProviderIdChange={(id) => {
-              setAIWritingLocalEdits((prev) => ({ 
-                ...prev, 
-                aiWritingProviderId: id,
-                aiWritingModel: undefined,
-                aiWritingReasoningEffort: undefined,
-              }));
-            }}
+            onAIWritingProviderIdChange={(aiWritingProviderId) => setAIWritingLocalEdits((prev) => ({ ...prev, aiWritingProviderId, aiWritingModel: undefined, aiWritingReasoningEffort: undefined }))}
             aiWritingSettings={{
               referralTone,
               referralLength,
@@ -865,19 +798,13 @@ function SettingsContent() {
               aiWritingProviderId,
               aiWritingReasoningEffort,
             }}
-            onAIWritingSettingsChange={handleAIWritingSettingsChange}
+            onAIWritingSettingsChange={(updates: Partial<AIWritingSettings>) => setAIWritingLocalEdits((prev) => ({ ...prev, ...updates }))}
           />
 
           <DangerZone
-            onClearAIContent={() => {
-              clearAIContentMutation.mutate();
-            }}
-            onClearMatchData={() => {
-              clearMatchDataMutation.mutate();
-            }}
-            onClearJobs={() => {
-              clearJobsMutation.mutate();
-            }}
+            onClearAIContent={() => clearDataMutation.mutate("ai")}
+            onClearMatchData={() => clearDataMutation.mutate("match")}
+            onClearJobs={() => clearDataMutation.mutate("jobs")}
           />
         </div>
 
@@ -887,19 +814,19 @@ function SettingsContent() {
             schedulerEnabled={schedulerEnabled}
             onSchedulerEnabledChange={handleSchedulerEnabledChange}
             schedulerCron={schedulerCron}
-            onSchedulerCronChange={setSchedulerCron}
+            onSchedulerCronChange={(schedulerCron) => patchScraper({ schedulerCron })}
             maxParallelScrapes={maxParallelScrapes}
-            onMaxParallelScrapesChange={setMaxParallelScrapes}
+            onMaxParallelScrapesChange={(value) => patchScraper({ maxParallelScrapes: clampScraperSetting("maxParallelScrapes", value) })}
             historyRetentionDays={historyRetentionDays}
-            onHistoryRetentionDaysChange={setHistoryRetentionDays}
+            onHistoryRetentionDaysChange={(value) => patchScraper({ historyRetentionDays: clampScraperSetting("historyRetentionDays", value) })}
             staleJobArchiveDays={staleJobArchiveDays}
-            onStaleJobArchiveDaysChange={setStaleJobArchiveDays}
+            onStaleJobArchiveDaysChange={(value) => patchScraper({ staleJobArchiveDays: clampScraperSetting("staleJobArchiveDays", value) })}
             filterCountry={filterCountry}
             filterCity={filterCity}
-            onFilterCountryChange={setFilterCountry}
-            onFilterCityChange={setFilterCity}
+            onFilterCountryChange={(filterCountry) => patchScraper({ filterCountry })}
+            onFilterCityChange={(filterCity) => patchScraper({ filterCity })}
             filterTitleKeywords={filterTitleKeywords}
-            onFilterTitleKeywordsChange={setFilterTitleKeywords}
+            onFilterTitleKeywordsChange={(filterTitleKeywords) => patchScraper({ filterTitleKeywords })}
           />
 
           <NotificationsSection
@@ -915,44 +842,50 @@ function SettingsContent() {
             modelsError={resumeParserModelsState.error}
             modelsStale={resumeParserModelsState.isStale}
             resumeParserProviderId={resumeParserProviderId}
-            onResumeParserProviderIdChange={(id) => {
-              setResumeParserLocalEdits((prev) => ({ 
-                ...prev, 
-                resumeParserProviderId: id,
-                resumeParserModel: undefined,
-                resumeParserReasoningEffort: undefined,
-              }));
-            }}
+            onResumeParserProviderIdChange={(resumeParserProviderId) => setResumeParserLocalEdits((prev) => ({ ...prev, resumeParserProviderId, resumeParserModel: undefined, resumeParserReasoningEffort: undefined }))}
             resumeParserModel={resumeParserModel}
             onResumeParserModelChange={setResumeParserModel}
             resumeParserReasoningEffort={resumeParserReasoningEffort}
-            onResumeParserReasoningEffortChange={setResumeParserReasoningEffort}
+            onResumeParserReasoningEffortChange={(resumeParserReasoningEffort) => setResumeParserLocalEdits((prev) => ({ ...prev, resumeParserReasoningEffort }))}
           />
 
           <ApplicationSettings
             keepDeviceAwake={keepDeviceAwake}
-            onKeepDeviceAwakeChange={setKeepDeviceAwake}
+            onKeepDeviceAwakeChange={(keepDeviceAwake) => setPowerLocalEdits((prev) => ({ ...prev, keepDeviceAwake }))}
           />
 
           <AppearanceSection />
 
-          <SystemInfo
-            version={APP_VERSION}
-            versionAction={<VersionUpdate version={APP_VERSION} />}
-            dbPath={DB_PATH}
-            readiness={readinessQuery.data}
-            runtimeHealth={runtimeHealthQuery.data}
-            isReadinessLoading={readinessQuery.isLoading}
-            isReadinessUnavailable={readinessQuery.isError}
-            isRuntimeHealthLoading={runtimeHealthQuery.isLoading}
-            isRuntimeHealthUnavailable={runtimeHealthQuery.isError}
-          />
+          <SettingsSystemInfo />
         </div>
       </div>
     </div>
   );
 }
 
-export default function SettingsPage() {
-  return <SettingsContent />;
+function SettingsSystemInfo() {
+  const readinessQuery = useQuery({
+    queryKey: queryKeys.runtime.readiness(),
+    queryFn: getReadiness,
+    refetchInterval: 15_000,
+  });
+  const runtimeHealthQuery = useQuery({
+    queryKey: queryKeys.runtime.diagnostics(),
+    queryFn: getRuntimeHealth,
+    refetchInterval: 15_000,
+  });
+
+  return (
+    <SystemInfo
+      version={APP_VERSION}
+      versionAction={<VersionUpdate version={APP_VERSION} />}
+      dbPath={DB_PATH}
+      readiness={readinessQuery.data}
+      runtimeHealth={runtimeHealthQuery.data}
+      isReadinessLoading={readinessQuery.isLoading}
+      isReadinessUnavailable={readinessQuery.isError}
+      isRuntimeHealthLoading={runtimeHealthQuery.isLoading}
+      isRuntimeHealthUnavailable={runtimeHealthQuery.isError}
+    />
+  );
 }

@@ -14,13 +14,40 @@ async function* files(directory) {
   }
 }
 
+const LICENSE_OR_NOTICE_PATTERN = /^(?:licen[cs]e|notice|copying|patents)(?:[._-].*)?$/iu;
+const NON_RUNTIME_DECLARATION_PATTERN = /(?:\.d\.[cm]?ts(?:\.map)?|\.tsbuildinfo)$/iu;
+const NON_RUNTIME_DOC_NAMES = new Set([
+  "readme",
+  "readme.md",
+  "readme.txt",
+  "changelog.md",
+  "history.md",
+  "contributing.md",
+  "security.md",
+]);
+
+function isPrunableNonRuntimeArtifact(file) {
+  const name = path.basename(file);
+  if (LICENSE_OR_NOTICE_PATTERN.test(name)) return false;
+  return NON_RUNTIME_DECLARATION_PATTERN.test(name) || NON_RUNTIME_DOC_NAMES.has(name.toLowerCase());
+}
+
 /** Operate only on the disposable runtime staging tree, never on installed data. */
 export async function optimizeRuntime(runtimeDirectory, target) {
   if (!["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64"].includes(target)) throw new Error(`Unsupported runtime target ${target}`);
   const directories = [path.join(runtimeDirectory, "node_modules"), path.join(runtimeDirectory, ".next/node_modules")];
+  let prunedBytes = 0;
+  let prunedFiles = 0;
   for (const directory of directories) {
     const packages = [];
     for await (const file of files(directory)) {
+      if (isPrunableNonRuntimeArtifact(file)) {
+        const info = await stat(file);
+        await rm(file, { force: true });
+        prunedBytes += info.size;
+        prunedFiles++;
+        continue;
+      }
       if (path.basename(file) !== "package.json") continue;
       const definition = JSON.parse(await readFile(file, "utf8"));
       if (definition.name === "better-sqlite3") packages.push(path.dirname(file));
@@ -62,5 +89,5 @@ export async function optimizeRuntime(runtimeDirectory, target) {
       // Filesystems without hard links still get a complete, pruned runtime.
     } finally { await rm(temporary, { force: true }); }
   }
-  return { linkedBytes, linkedFiles };
+  return { linkedBytes, linkedFiles, prunedBytes, prunedFiles };
 }

@@ -1,7 +1,12 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  createTestQueryClient,
+  jsonResponse,
+  renderWithQueryClient as renderWithClient,
+} from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -164,23 +169,8 @@ function detailResponse(
   };
 }
 
-const jsonResponse = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-
-function renderWithQueryClient(children: ReactNode) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-  return render(
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  );
-}
+const renderWithQueryClient = (children: ReactNode) =>
+  renderWithClient(children, createTestQueryClient({ gcTime: 0 }));
 
 describe("MatchSessionDetail", () => {
   beforeEach(() => {

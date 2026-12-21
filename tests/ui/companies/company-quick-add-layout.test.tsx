@@ -1,9 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { CompanyQuickAdd } from "@/components/companies/company-quick-add";
 import { parsePresetCompanies } from "@/lib/companies/preset-companies";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const presets = parsePresetCompanies([
   {
@@ -27,24 +27,9 @@ vi.mock("@/lib/api/clients/companies", () => ({
   createCompanies: vi.fn(),
 }));
 
-function renderQuickAdd() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false },
-    },
-  });
-
-  render(
-    <QueryClientProvider client={queryClient}>
-      <CompanyQuickAdd existingCompanies={[]} />
-    </QueryClientProvider>
-  );
-}
-
 describe("CompanyQuickAdd row layout", () => {
   it("shows the company name above the card-style careers URL", () => {
-    renderQuickAdd();
+    renderWithQueryClient(<CompanyQuickAdd existingCompanies={[]} />);
 
     expect(screen.getByText("Acme")).toBeTruthy();
     const careersLink = screen.getByRole("link", {

@@ -1,5 +1,10 @@
 import { getMatcherConfig } from "@/lib/ai/matcher";
 import { dispatchPendingAIWork } from "@/lib/ai/work-items/dispatcher";
+import {
+  DrizzleStorageMaintenanceStore,
+  StorageMaintenanceService,
+  type StorageMaintenanceStore,
+} from "@/lib/db/storage-maintenance";
 import type { db } from "@/lib/db";
 import type { LocalLeasedWorkRunnerConfig } from "@/lib/runtime/leased-work-runner";
 import { processSingleton } from "@/lib/runtime/process-singleton";
@@ -45,6 +50,7 @@ interface ScrapingModuleConfig {
     projection?: ScrapeSessionProjectionStore;
     history?: ScrapeHistoryRetentionStore;
     staleJobs?: StaleJobArchiveStore;
+    storageMaintenance?: StorageMaintenanceStore;
   };
   dependencies?: Partial<ScrapePipelineDependencies>;
   httpClient?: Partial<HttpClientConfig>;
@@ -60,6 +66,7 @@ interface ScrapingModule {
   pipeline: ScrapeCompanyPipeline;
   repository: IScraperRepository;
   settingsProvider: ScrapeSettingsProvider;
+  fetchState: ScrapeFetchStateStore;
   httpClient: IHttpClient;
   browserClient: IBrowserClient;
   registry: ReturnType<typeof createScraperRegistry>;
@@ -99,6 +106,7 @@ function createScrapingModule(config: ScrapingModuleConfig = {}): ScrapingModule
     pipeline,
     repository,
     settingsProvider,
+    fetchState,
     httpClient,
     browserClient,
     registry,
@@ -144,6 +152,12 @@ export function createLocalScrapeQueueService(
       scrapingModule.settingsProvider,
       config.dependencies?.now
     ),
+    storageMaintenance: new StorageMaintenanceService(
+      config.stores?.storageMaintenance ?? new DrizzleStorageMaintenanceStore(config.database),
+      scrapingModule.settingsProvider,
+      config.dependencies?.now
+    ),
+    fetchState: scrapingModule.fetchState,
     settingsProvider: scrapingModule.settingsProvider,
     runnerConfig: { concurrency: 10, ...runnerConfig },
   });

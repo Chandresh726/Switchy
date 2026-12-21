@@ -2,14 +2,16 @@ import type { Dirent } from "node:fs";
 import { readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
+import { RUNTIME_VERSION_PATTERN } from "../../../lib/runtime/release-version.js";
+
 import type { SwitchyPaths } from "./types.js";
 
-const STABLE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/u;
 const DOWNLOAD_ARCHIVE_PATTERN =
-  /^switchy-(\d+\.\d+\.\d+)-(?:darwin|linux|win32)-(?:arm64|x64)\.tar\.gz(?:\.part(?:\.json)?)?$/u;
+  /^switchy-(\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?)-(?:darwin|linux|win32)-(?:arm64|x64)\.tar\.gz(?:\.part(?:\.json)?)?$/u;
 const INSTALL_DIRECTORY_PREFIX = ".install-";
 const UPDATE_SNAPSHOT_PREFIX = "update-";
-export const RETAINED_UPDATE_SNAPSHOTS = 3;
+const PREFLIGHT_SNAPSHOT_PREFIX = "windows-preflight-";
+export const RETAINED_UPDATE_SNAPSHOTS = 2;
 
 export interface PruneResult {
   versions: string[];
@@ -43,7 +45,7 @@ export async function pruneInstallArtifacts(
   for (const entry of await listEntries(paths.versions)) {
     if (
       !entry.isDirectory()
-      || !STABLE_VERSION_PATTERN.test(entry.name)
+      || !RUNTIME_VERSION_PATTERN.test(entry.name)
       || retained.has(entry.name)
     ) {
       continue;
@@ -68,8 +70,19 @@ export async function pruneInstallArtifacts(
     result.downloads.push(entry.name);
   }
 
+  const snapshotEntries = await listEntries(paths.updateSnapshots);
+  for (const entry of snapshotEntries) {
+    if (entry.isDirectory() && entry.name.startsWith(PREFLIGHT_SNAPSHOT_PREFIX)) {
+      await rm(path.join(paths.updateSnapshots, entry.name), {
+        recursive: true,
+        force: true,
+      });
+      result.snapshots.push(entry.name);
+    }
+  }
+
   const snapshots = await Promise.all(
-    (await listEntries(paths.updateSnapshots))
+    snapshotEntries
       .filter((entry) =>
         entry.isDirectory() && entry.name.startsWith(UPDATE_SNAPSHOT_PREFIX)
       )

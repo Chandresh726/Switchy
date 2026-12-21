@@ -1,8 +1,13 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  createTestQueryClient,
+  jsonResponse,
+  renderWithQueryClient as renderWithClient,
+} from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -129,23 +134,8 @@ function queueItem(overrides: Record<string, unknown> = {}) {
   };
 }
 
-const jsonResponse = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-
-function renderWithQueryClient(children: ReactNode) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-  return { ...render(
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  ), queryClient };
-}
+const renderWithQueryClient = (children: ReactNode) =>
+  renderWithClient(children, createTestQueryClient({ gcTime: 0 }));
 
 describe("SessionDetail", () => {
   beforeEach(() => {
@@ -191,8 +181,15 @@ describe("SessionDetail", () => {
     expect(within(overview).getByText("140 successful")).toBeTruthy();
     expect(within(overview).getByText("4 waiting")).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "Company progress" })).queryByText("4 waiting")).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Session records pagination" })).toBeTruthy();
+    expect(screen.getByText("1-50 of 151 session records")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Next companies" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Page 2" }));
     expect(await screen.findByText("Page two company")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("limit=50&offset=50"),
+      expect.objectContaining({ method: "GET" })
+    );
     expect(within(overview).getByText("1 running")).toBeTruthy();
     expect(within(overview).getByText("3 partial")).toBeTruthy();
     expect(within(overview).getByText("2 failed")).toBeTruthy();
@@ -296,56 +293,6 @@ describe("SessionDetail", () => {
 
     const link = await screen.findByRole("link", { name: /Open match session/ });
     expect(link.getAttribute("href")).toBe("/history/ai/matching/match-session-1");
-  });
-
-  it("uses the shared numbered pagination for session records", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(String(input), "http://localhost");
-      const offset = Number(url.searchParams.get("offset"));
-      const response = sessionResponse(
-        "completed",
-        [
-          queueItem({
-            id: `queue-${offset}`,
-            companyId: offset + 1,
-            companyName: `Company ${offset + 1}`,
-            status: "completed",
-            completedAt: "2026-07-13T10:01:00.000Z",
-          }),
-        ],
-        [sessionLog({ id: offset + 1, companyId: offset + 1 })],
-        false
-      );
-      response.pagination.total = 120;
-      response.pagination.offset = offset;
-      response.pagination.hasMore = offset + 50 < 120;
-      return jsonResponse(response);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const user = userEvent.setup();
-
-    renderWithQueryClient(<SessionDetail sessionId={SESSION_ID} />);
-
-    const pagination = await screen.findByRole("navigation", {
-      name: "Session records pagination",
-    });
-    expect(screen.getByText("1-50 of 120 session records")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Next companies" })).toBeNull();
-
-    await user.click(
-      screen.getByRole("button", { name: "Page 2" })
-    );
-
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "limit=50&offset=50"
-        ),
-        expect.objectContaining({ method: "GET" })
-      );
-    });
-    expect(pagination).toBeTruthy();
-    expect(await screen.findByText("51-100 of 120 session records")).toBeTruthy();
   });
 
   it("stops an active session through the local command contract", async () => {

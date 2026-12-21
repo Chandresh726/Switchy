@@ -61,6 +61,7 @@ export async function consumeAIContentStream(
   const decoder = new TextDecoder();
   let buffer = "";
   let complete: ReturnType<typeof aiStreamCompleteSchema.parse> | null = null;
+  let streamDone = false;
 
   const processFrame = (frame: string) => {
     let event = "";
@@ -87,18 +88,28 @@ export async function consumeAIContentStream(
     }
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, "\n");
-    let boundary = buffer.indexOf("\n\n");
-    while (boundary >= 0) {
-      processFrame(buffer.slice(0, boundary));
-      buffer = buffer.slice(boundary + 2);
-      boundary = buffer.indexOf("\n\n");
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, "\n");
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary >= 0) {
+        processFrame(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf("\n\n");
+      }
+      if (done) {
+        streamDone = true;
+        break;
+      }
     }
-    if (done) break;
+    if (buffer.trim()) processFrame(buffer);
+  } finally {
+    if (!streamDone) {
+      await reader.cancel().catch(() => undefined);
+    }
+    reader.releaseLock();
   }
-  if (buffer.trim()) processFrame(buffer);
   if (!complete) throw new Error("Generation stream ended before completion");
   return complete;
 }

@@ -150,4 +150,49 @@ describe("TurboHireScraper", () => {
     expect(scraper.validate(sourceUrl)).toBe(true);
     expect(scraper.validate("https://flipkart.turbohire.co/careerpage/not-a-uuid")).toBe(false);
   });
+
+  it("preserves Retry-After on guest-token and initial listing 429 responses", async () => {
+    const tokenRateLimited = new TurboHireScraper(
+      createHttpClientStub({
+        fetch: vi.fn(
+          async () =>
+            new Response("Too Many Requests", {
+              status: 429,
+              headers: { "Retry-After": "14" },
+            })
+        ),
+      })
+    );
+    await expect(tokenRateLimited.scrape(sourceUrl)).resolves.toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 14_000,
+        retryable: true,
+      },
+    });
+
+    const listingRateLimited = new TurboHireScraper(
+      createHttpClientStub({
+        fetch: vi.fn(async (url: string) =>
+          url.includes("/token/noauth")
+            ? json({ access_token: "guest", token_type: "Bearer", expires_in: 3600 })
+            : new Response("Too Many Requests", {
+                status: 429,
+                headers: { "Retry-After": "28" },
+              })
+        ),
+      })
+    );
+    await expect(listingRateLimited.scrape(sourceUrl)).resolves.toMatchObject({
+      outcome: "error",
+      error: {
+        code: "rate_limited",
+        statusCode: 429,
+        retryAfterMs: 28_000,
+        retryable: true,
+      },
+    });
+  });
 });

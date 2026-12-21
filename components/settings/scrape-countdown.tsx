@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Clock, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -29,7 +29,7 @@ function formatTimeRemaining(ms: number): string {
 }
 
 export function ScrapeCountdown({ className }: ScrapeCountdownProps) {
-  const { data: status, isLoading, isError, refetch } = useQuery<SchedulerStatusResponse>({
+  const { data: status, dataUpdatedAt, isLoading, isError, refetch } = useQuery<SchedulerStatusResponse>({
     queryKey: queryKeys.runtime.scheduler(),
     queryFn: async () => {
       return getSchedulerStatus();
@@ -38,27 +38,52 @@ export function ScrapeCountdown({ className }: ScrapeCountdownProps) {
     staleTime: 5000,
   });
 
-  const getRemainingMs = useCallback(() => {
-    if (!status?.nextRun) return null;
-    const nextRun = new Date(status.nextRun).getTime();
-    return Math.max(0, nextRun - Date.now());
-  }, [status]);
+  const nextRunKey = status?.nextRun ? String(status.nextRun) : null;
+  const nextRunMs = nextRunKey ? new Date(nextRunKey).getTime() : null;
+  const shouldTick =
+    Boolean(
+      status?.isEnabled &&
+      status.isActive &&
+      !status.isRunning &&
+      status.pendingMissedCount === 0
+    ) &&
+    nextRunMs !== null &&
+    Number.isFinite(nextRunMs);
 
-  const [remainingMs, setRemainingMs] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const refreshedNextRunRef = useRef<string | null>(null);
+  const effectiveNowMs = Math.max(nowMs, dataUpdatedAt);
+  const remainingMs =
+    shouldTick && nextRunMs !== null ? Math.max(0, nextRunMs - effectiveNowMs) : null;
 
   useEffect(() => {
-    const update = () => {
-      const ms = getRemainingMs();
-      setRemainingMs(ms);
-      if (ms !== null && ms <= 0 && !status?.isRunning) {
-        refetch();
+    if (!shouldTick || nextRunKey === null || nextRunMs === null) {
+      return;
+    }
+
+    const triggerExpiryRefresh = () => {
+      if (refreshedNextRunRef.current !== nextRunKey) {
+        refreshedNextRunRef.current = nextRunKey;
+        void refetch();
       }
     };
-    update();
 
-    const interval = setInterval(update, 1000);
+    if (nextRunMs <= Date.now()) {
+      triggerExpiryRefresh();
+      return;
+    }
+
+    const interval = setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (nextRunMs <= current) {
+        clearInterval(interval);
+        triggerExpiryRefresh();
+      }
+    }, 1000);
+
     return () => clearInterval(interval);
-  }, [getRemainingMs, refetch, status?.isRunning]);
+  }, [nextRunKey, nextRunMs, refetch, shouldTick]);
 
   if (isLoading) {
     return (

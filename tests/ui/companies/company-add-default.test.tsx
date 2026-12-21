@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import CompaniesPage from "@/app/(dashboard)/companies/page";
 import type { Company } from "@/lib/api/contracts/companies";
 import { parsePresetCompanies } from "@/lib/companies/preset-companies";
+import { renderWithQueryClient } from "@test/helpers/ui-query";
 
 const mocks = vi.hoisted(() => ({
   getCompanies: vi.fn(),
@@ -79,20 +79,7 @@ const presets = parsePresetCompanies([
   },
 ]);
 
-function renderPage() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false },
-    },
-  });
-
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <CompaniesPage />
-    </QueryClientProvider>
-  );
-}
+const renderPage = () => renderWithQueryClient(<CompaniesPage />);
 
 describe("Add Company default tab", () => {
   beforeEach(() => {

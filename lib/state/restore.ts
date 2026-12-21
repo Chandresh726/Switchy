@@ -15,6 +15,7 @@ import path from "node:path";
 import type { StatePaths } from "./environment-paths";
 import {
   createStateSnapshot,
+  isWithin,
   type VerifiedStateSnapshot,
   verifyMaterializedState,
   verifyStateSnapshot,
@@ -73,11 +74,6 @@ export class StateRestoreCleanupError extends Error {
     );
     this.name = "StateRestoreCleanupError";
   }
-}
-
-function isWithin(parent: string, candidate: string): boolean {
-  const relative = path.relative(path.resolve(parent), path.resolve(candidate));
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
 async function exists(filePath: string): Promise<boolean> {

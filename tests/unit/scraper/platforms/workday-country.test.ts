@@ -3,13 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import { WorkdayScraper } from "@/lib/scraper/platforms/workday";
 import { DefaultFilterService } from "@/lib/scraper/services/filter-service";
 import { HttpError, type IHttpClient } from "@/lib/scraper/infrastructure/http-client";
-import type { IBrowserClient } from "@/lib/scraper/infrastructure/browser-client";
-import { createHttpClientStub } from "@test/helpers/scraper-clients";
+import {
+  createBrowserClientStub,
+  createHttpClientStub,
+} from "@test/helpers/scraper-clients";
 
 const url = "https://acme.wd5.myworkdayjobs.com/External";
 const options = { filters: { country: "India", titleKeywords: ["no-details"] } };
 const job = (id: number, location = "India") => ({ title: `Engineer ${id}`, externalPath: `/job/REQ-${id}`, locationsText: location });
-const browser: IBrowserClient = { bootstrap: vi.fn(), withBrowser: vi.fn(), close: vi.fn() };
+const browser = createBrowserClientStub();
 function store() {
   const data = new Map<string, unknown>();
   return { get: (key: string) => data.get(key), set: (key: string, value: unknown) => { data.set(key, value); }, delete: (key: string) => { data.delete(key); } };

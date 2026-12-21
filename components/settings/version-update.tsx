@@ -2,15 +2,17 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Download, LoaderCircle, RefreshCw, RotateCw } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { getLifecycleStatus, requestLifecycleUpdate } from "@/lib/api/clients/lifecycle";
+import { requestLifecycleUpdate } from "@/lib/api/clients/lifecycle";
 import { queryKeys } from "@/lib/query-keys";
 import { requestBrowserReconnect, updateWasRequested } from "@/lib/runtime/browser-update";
 import { UPDATE_STAGE_LABELS } from "@/lib/runtime/update-progress";
+
+import { useLifecycleStatus } from "./use-lifecycle-status";
 
 interface VersionUpdateProps {
   version: string;
@@ -21,12 +23,7 @@ const TOAST_ID = "switchy-update";
 
 export const VersionUpdate = ({ version }: VersionUpdateProps) => {
   const client = useQueryClient();
-  const { data, error } = useQuery({
-    queryKey: queryKeys.runtime.lifecycle(),
-    queryFn: getLifecycleStatus,
-    refetchInterval: (query) => query.state.data?.supported === false ? false
-      : ["checking", "downloading", "installing"].includes(query.state.data?.update.phase ?? "") ? 1000 : 5000,
-  });
+  const { data, error } = useLifecycleStatus();
   const update = data?.update;
   const signature = JSON.stringify(update);
   const observed = useRef<string | undefined>(undefined);

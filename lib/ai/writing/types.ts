@@ -31,17 +31,6 @@ export interface GeneratedContent {
   companyLogoUrl?: string | null;
 }
 
-export interface ContentResponse {
-  id: number;
-  jobId: number;
-  type: AIContentType;
-  content: string;
-  currentVariantId: number | null;
+export interface ContentResponse extends GeneratedContent {
   settingsSnapshot: string | null;
-  createdAt: string;
-  updatedAt: string;
-  history: HistoryVariant[];
-  jobTitle?: string | null;
-  companyName?: string | null;
-  companyLogoUrl?: string | null;
 }

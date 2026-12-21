@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import { createTempDirectoryTracker } from "@test/helpers/temp-directory";
 import { downloadVerifiedArchive } from "../../../packages/cli/src/download";
 
 const bytes = Buffer.alloc(128 * 1024, "verified runtime fixture");
@@ -17,7 +17,7 @@ let serve: (request: IncomingMessage, response: ServerResponse) => void;
 let server: ReturnType<typeof createServer>;
 let identity: { url: string; size: number; sha256: string };
 beforeEach(async () => {
-  directory = await mkdtemp(path.join(os.tmpdir(), "switchy-download-"));
+  directory = await tempDirs.create();
   destination = path.join(directory, "runtime.tar.gz");
   server = createServer((request, response) => serve(request, response));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -28,8 +28,9 @@ beforeEach(async () => {
 afterEach(async () => {
   server.closeAllConnections();
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await rm(directory, { recursive: true, force: true });
+  await tempDirs.cleanup();
 });
+const tempDirs = createTempDirectoryTracker("switchy-download-");
 
 async function seedPartial(offset: number, overrides = {}) {
   await writeFile(`${destination}.part`, bytes.subarray(0, offset));
