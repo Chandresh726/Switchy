@@ -5,6 +5,7 @@ import {
   aiWorkItems,
   companies,
   matchSessions,
+  scrapeMatchOutbox,
   scrapeQueueItems,
   scrapeSessions,
   scrapingLogs,
@@ -152,6 +153,49 @@ describe("deleteScrapeHistory", () => {
       status: "running",
       cancelRequested: true,
     });
+  });
+
+  it("clears terminal sessions referenced by legacy scrape match outbox rows", () => {
+    const database = createTestDatabase();
+    const company = database
+      .insert(companies)
+      .values({ name: "Legacy Outbox Co", careersUrl: "https://example.com/legacy-outbox" })
+      .returning()
+      .get();
+    database.insert(scrapeSessions).values({
+      id: "legacy-outbox-session",
+      triggerSource: "manual",
+      status: "completed",
+      companiesTotal: 1,
+      completedAt: new Date(),
+    }).run();
+    const log = database.insert(scrapingLogs).values({
+      companyId: company.id,
+      sessionId: "legacy-outbox-session",
+      status: "success",
+    }).returning({ id: scrapingLogs.id }).get();
+    database.insert(matchSessions).values({
+      id: "legacy-outbox-match",
+      triggerSource: "auto_match",
+      companyId: company.id,
+      status: "completed",
+      jobsTotal: 1,
+    }).run();
+    database.insert(scrapeMatchOutbox).values({
+      id: "legacy-outbox-match",
+      scrapingLogId: log.id,
+      companyId: company.id,
+      jobIdsJson: "[]",
+      status: "failed",
+    }).run();
+
+    expect(deleteScrapeHistory("legacy-outbox-session", database)).toEqual({
+      active: false,
+      deleted: 1,
+    });
+    expect(database.select().from(scrapeSessions).all()).toHaveLength(0);
+    expect(database.select().from(matchSessions).all()).toHaveLength(0);
+    expect(database.select().from(scrapeMatchOutbox).all()).toHaveLength(0);
   });
 });
 
@@ -716,5 +760,45 @@ describe("pruneScrapeHistory", () => {
     database.update(aiWorkItems).set({ status: "completed" }).where(eq(aiWorkItems.id, "active-ai-work")).run();
     expect(deleteScrapeHistory("active-ai-session", database)).toEqual({ active: false, deleted: 1 });
     expect(database.select({ id: matchSessions.id }).from(matchSessions).all()).toEqual([]);
+  });
+
+  it("prunes old sessions referenced by legacy terminal scrape match outbox rows", () => {
+    const database = createTestDatabase();
+    const company = database
+      .insert(companies)
+      .values({ name: "Legacy Prune Co", careersUrl: "https://example.com/legacy-prune" })
+      .returning()
+      .get();
+    database.insert(scrapeSessions).values({
+      id: "legacy-prune-session",
+      triggerSource: "manual",
+      status: "completed",
+      companiesTotal: 1,
+      completedAt: new Date("2026-01-01T00:00:00.000Z"),
+    }).run();
+    const log = database.insert(scrapingLogs).values({
+      companyId: company.id,
+      sessionId: "legacy-prune-session",
+      status: "success",
+    }).returning({ id: scrapingLogs.id }).get();
+    database.insert(matchSessions).values({
+      id: "legacy-prune-match",
+      triggerSource: "auto_match",
+      companyId: company.id,
+      status: "completed",
+      jobsTotal: 1,
+    }).run();
+    database.insert(scrapeMatchOutbox).values({
+      id: "legacy-prune-match",
+      scrapingLogId: log.id,
+      companyId: company.id,
+      jobIdsJson: "[]",
+      status: "completed",
+    }).run();
+
+    expect(pruneScrapeHistory(90, database, new Date("2026-07-13T00:00:00.000Z")).deleted).toBe(1);
+    expect(database.select().from(scrapeSessions).all()).toHaveLength(0);
+    expect(database.select().from(matchSessions).all()).toHaveLength(0);
+    expect(database.select().from(scrapeMatchOutbox).all()).toHaveLength(0);
   });
 });

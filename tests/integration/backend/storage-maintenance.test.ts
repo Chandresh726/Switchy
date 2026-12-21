@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { buildCandidateEvidence, buildCandidateFingerprint } from "@/lib/ai/artifacts/fingerprints";
+import { enrichCandidateEvidence } from "@/lib/ai/matcher/evidence/candidate";
 import {
   aiGeneratedContent,
   aiRuns,
@@ -10,6 +12,7 @@ import {
   matchLogs,
   matchResults,
   matchSessions,
+  profile,
   scrapeQueueItems,
   scrapeSessions,
 } from "@/lib/db/schema";
@@ -114,5 +117,84 @@ describe("runStorageMaintenance", () => {
 
     const remainingRunIds = database.select({ id: aiRuns.id }).from(aiRuns).all().map((r) => r.id);
     expect(remainingRunIds).toEqual(["run-old-kept"]);
+  });
+
+  it("preserves matches for a restored profile snapshot that predates a later snapshot", () => {
+    const { database } = harness.createMockedDatabase();
+    const now = new Date("2026-12-20T12:00:00.000Z");
+    const oldDate = new Date("2026-12-01T12:00:00.000Z");
+    const recentDate = new Date("2026-12-19T12:00:00.000Z");
+
+    const company = database.insert(companies).values({
+      name: "Restore Co",
+      careersUrl: "https://example.com/restore",
+    }).returning().get();
+
+    const profileRow = database.insert(profile).values({
+      name: "Candidate",
+      summary: "Profile A",
+    }).returning().get();
+
+    const snapshotFor = (summary: string, createdAt: Date, id: string) => {
+      const evidence = enrichCandidateEvidence(buildCandidateEvidence({
+        profile: {
+          id: profileRow.id,
+          summary,
+          preferredCountry: profileRow.preferredCountry,
+          preferredCity: profileRow.preferredCity,
+        },
+        skills: [],
+        experience: [],
+        education: [],
+      }), createdAt);
+      const fingerprint = buildCandidateFingerprint(evidence);
+      return {
+        row: {
+          id,
+          sourceProfileId: profileRow.id,
+          fingerprint,
+          snapshotVersion: "1",
+          evidenceJson: JSON.stringify(evidence),
+          createdAt,
+        },
+        fingerprint,
+      };
+    };
+
+    // Profile history: A (older snapshot) -> B (newer snapshot) -> restored to A.
+    const snapshotA = snapshotFor("Profile A", oldDate, "snap-profile-a");
+    const snapshotB = snapshotFor("Profile B", recentDate, "snap-profile-b");
+    database.insert(candidateSnapshots).values([snapshotA.row, snapshotB.row]).run();
+    database.update(profile).set({ summary: "Profile B" }).run();
+    database.update(profile).set({ summary: "Profile A" }).run();
+
+    const [jobA, jobB] = database.insert(jobs).values([
+      { companyId: company.id, title: "Role A", url: "https://example.com/a", status: "new", aiFingerprint: "fp-a", discoveredAt: recentDate },
+      { companyId: company.id, title: "Role B", url: "https://example.com/b", status: "new", aiFingerprint: "fp-b", discoveredAt: recentDate },
+    ]).returning().all();
+    database.insert(jobAnalyses).values([
+      { id: "ja-a", jobFingerprint: "fp-a", extractorVersion: "1", evidenceJson: "{}", createdAt: recentDate },
+      { id: "ja-b", jobFingerprint: "fp-b", extractorVersion: "1", evidenceJson: "{}", createdAt: recentDate },
+    ]).run();
+    database.insert(matchResults).values([
+      {
+        id: "mr-profile-a", jobId: jobA.id, candidateSnapshotId: snapshotA.row.id,
+        jobAnalysisId: "ja-a", candidateFingerprint: snapshotA.fingerprint, jobFingerprint: "fp-a",
+        scoringPolicyVersion: "1", matchPolicyVersion: "1", score: 86, confidence: 0,
+        breakdownJson: "{}", evidenceJson: "{}", source: "ai", createdAt: oldDate,
+      },
+      {
+        id: "mr-profile-b", jobId: jobB.id, candidateSnapshotId: snapshotB.row.id,
+        jobAnalysisId: "ja-b", candidateFingerprint: snapshotB.fingerprint, jobFingerprint: "fp-b",
+        scoringPolicyVersion: "1", matchPolicyVersion: "1", score: 74, confidence: 0,
+        breakdownJson: "{}", evidenceJson: "{}", source: "ai", createdAt: recentDate,
+      },
+    ]).run();
+
+    const result = runStorageMaintenance(database, { now });
+
+    expect(result.matchResultsDeleted).toBe(1);
+    expect(database.select({ id: matchResults.id }).from(matchResults).all().map((r) => r.id))
+      .toEqual(["mr-profile-a"]);
   });
 });

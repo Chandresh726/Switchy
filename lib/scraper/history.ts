@@ -6,6 +6,7 @@ import {
   aiWorkItems,
   companies,
   matchSessions,
+  scrapeMatchOutbox,
   scrapeQueueItems,
   scrapeSessions,
   scrapingLogs,
@@ -534,15 +535,24 @@ function deleteInactiveScrapeSessions(
     );
     if (sessionIds.length === 0) continue;
 
-    const matchSessionIds = Array.from(new Set(
-      tx
+    const matchSessionIds = Array.from(new Set([
+      // Legacy pre-upgrade outbox rows keep RESTRICT references to scraping_logs
+      // until their match session (cascade target) is removed.
+      ...tx
+        .select({ id: scrapeMatchOutbox.id })
+        .from(scrapeMatchOutbox)
+        .innerJoin(scrapingLogs, eq(scrapeMatchOutbox.scrapingLogId, scrapingLogs.id))
+        .where(inArray(scrapingLogs.sessionId, sessionIds))
+        .all()
+        .map((row) => row.id),
+      ...tx
         .select({ id: aiWorkItems.matchSessionId })
         .from(aiWorkItems)
         .innerJoin(scrapingLogs, eq(aiWorkItems.scrapingLogId, scrapingLogs.id))
         .where(inArray(scrapingLogs.sessionId, sessionIds))
         .all()
-        .flatMap((row) => (row.id ? [row.id] : []))
-    ));
+        .flatMap((row) => (row.id ? [row.id] : [])),
+    ]));
     for (const matchBatch of chunkSqliteParameters(
       matchSessionIds,
       HISTORY_DELETE_BATCH_SIZE

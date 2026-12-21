@@ -41,7 +41,7 @@ AI features are optional and configured in **Settings**:
 pnpm install
 pnpm dev              # Local dev server on http://127.0.0.1:3000 (auto-migrates DB)
 pnpm build            # Production build
-pnpm start            # Production server on http://127.0.0.1:3000 (auto-migrates DB)
+pnpm start            # Production server on http://127.0.0.1:6767 (auto-migrates DB; PORT overrides the port)
 ```
 
 Verification and tooling:

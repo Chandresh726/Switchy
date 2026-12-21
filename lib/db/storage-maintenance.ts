@@ -1,3 +1,6 @@
+import { CandidateEvidenceSchema, type CandidateEvidence } from "@/lib/ai/artifacts/schemas";
+import { buildCandidateEvidence } from "@/lib/ai/artifacts/fingerprints";
+import { enrichCandidateEvidence } from "@/lib/ai/matcher/evidence/candidate";
 import { db } from "@/lib/db";
 import type { ScrapeSettingsProvider } from "@/lib/scraper/settings/provider";
 
@@ -46,6 +49,90 @@ function toEpochSeconds(date: Date): number {
 function clampDays(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+type SqliteClient = typeof db.$client;
+
+function candidateProfileKey(evidence: CandidateEvidence): string {
+  return JSON.stringify({
+    summary: evidence.summary,
+    skills: evidence.skills,
+    experience: evidence.experience,
+    education: evidence.education,
+    preferences: evidence.preferences,
+  });
+}
+
+function resolveCurrentCandidateSnapshotId(sqlite: SqliteClient, now: Date): string | null {
+  const profileRow = sqlite.prepare(`
+    SELECT id, summary, preferred_country AS preferredCountry, preferred_city AS preferredCity
+    FROM profile ORDER BY id LIMIT 1
+  `).get() as {
+    id: number;
+    summary: string | null;
+    preferredCountry: string | null;
+    preferredCity: string | null;
+  } | undefined;
+
+  if (profileRow) {
+    const skills = sqlite.prepare(`
+      SELECT name, category FROM skills WHERE profile_id = ?
+    `).all(profileRow.id) as Array<{ name: string; category: string | null }>;
+    const experience = sqlite.prepare(`
+      SELECT title, company, location, start_date AS startDate, end_date AS endDate,
+        description, highlights
+      FROM experience WHERE profile_id = ?
+    `).all(profileRow.id) as Array<{
+      title: string;
+      company: string;
+      location: string | null;
+      startDate: string;
+      endDate: string | null;
+      description: string | null;
+      highlights: string | null;
+    }>;
+    const education = sqlite.prepare(`
+      SELECT institution, degree, field, start_date AS startDate, end_date AS endDate,
+        gpa, honors
+      FROM education WHERE profile_id = ?
+    `).all(profileRow.id) as Array<{
+      institution: string;
+      degree: string;
+      field: string | null;
+      startDate: string | null;
+      endDate: string | null;
+      gpa: string | null;
+      honors: string | null;
+    }>;
+
+    const currentKey = candidateProfileKey(
+      enrichCandidateEvidence(
+        buildCandidateEvidence({ profile: profileRow, skills, experience, education }),
+        now
+      )
+    );
+    const snapshots = sqlite.prepare(`
+      SELECT id, evidence_json AS evidenceJson
+      FROM candidate_snapshots
+      ORDER BY created_at DESC, rowid DESC
+    `).all() as Array<{ id: string; evidenceJson: string }>;
+    for (const snapshot of snapshots) {
+      try {
+        const parsed = CandidateEvidenceSchema.safeParse(JSON.parse(snapshot.evidenceJson));
+        if (parsed.success && candidateProfileKey(parsed.data) === currentKey) {
+          return snapshot.id;
+        }
+      } catch {
+        // Ignore malformed legacy snapshot evidence and fall back to the newest snapshot.
+      }
+    }
+  }
+
+  // No profile or no snapshot for the current profile yet: keep the prior newest-snapshot behavior.
+  const latestSnapshotRow = sqlite.prepare(`
+    SELECT id FROM candidate_snapshots ORDER BY created_at DESC, rowid DESC LIMIT 1
+  `).get() as { id: string } | undefined;
+  return latestSnapshotRow?.id ?? null;
 }
 
 export function runStorageMaintenance(
@@ -102,10 +189,9 @@ export function runStorageMaintenance(
 
     // 3. Prune match_results for old archived/rejected jobs and superseded
     // candidate snapshots, always preserving the latest match on applied jobs.
-    const latestSnapshotRow = sqlite.prepare(`
-      SELECT id FROM candidate_snapshots ORDER BY created_at DESC, rowid DESC LIMIT 1
-    `).get() as { id: string } | undefined;
-    const latestSnapshotId = latestSnapshotRow?.id ?? null;
+    // Resolve the current profile by its content rather than snapshot creation
+    // time: reverting A -> B -> A reuses A's older snapshot row.
+    const latestSnapshotId = resolveCurrentCandidateSnapshotId(sqlite, now);
 
     sqlite.exec(`
       CREATE TEMP TABLE IF NOT EXISTS _sm_obsolete_match_ids (id TEXT PRIMARY KEY);
