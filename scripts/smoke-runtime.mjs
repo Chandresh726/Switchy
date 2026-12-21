@@ -149,9 +149,24 @@ try {
   if (!status.stdout.includes("is running")) {
     throw new Error(`Unexpected status output: ${status.stdout}`);
   }
-  const response = await fetch(`http://127.0.0.1:${port}/api/health/ready`);
-  if (!response.ok) {
-    throw new Error(`Readiness returned ${response.status}`);
+  // A freshly installed runtime starts as an update candidate and transitions
+  // through post-commit initialization after the maintenance barrier clears,
+  // during which readiness can briefly report 503. Poll until it settles.
+  let lastReadinessFailure = "no response";
+  try {
+    await waitFor(async () => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/api/health/ready`);
+        if (response.ok) return true;
+        lastReadinessFailure = `${response.status} ${await response.text()}`;
+        return false;
+      } catch (error) {
+        lastReadinessFailure = error instanceof Error ? error.message : String(error);
+        return false;
+      }
+    }, "Readiness did not become ready");
+  } catch (error) {
+    throw new Error(`Readiness did not become ready: ${lastReadinessFailure}`, { cause: error });
   }
   await waitFor(async () => {
     const lifecycle = await fetch(lifecycleUrl);
